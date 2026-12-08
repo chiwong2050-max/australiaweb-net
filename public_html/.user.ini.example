@@ -1,0 +1,3 @@
+; PHP per-site settings (Hestia/PHP-FPM). Real file also holds a Wordfence auto_prepend line that is NOT in git.
+; healthwatch 20261108 sitemap OOM bump
+memory_limit = 512M

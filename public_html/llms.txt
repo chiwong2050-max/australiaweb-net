@@ -1,0 +1,27 @@
+# australiaweb.net
+
+> New to Australia? A visitor's guide to what's worth seeing in every state and territory, with travel guides, hidden gems, wildlife and videos.
+
+Site title: Australia visitor guide: what to see in every state - Australia Web
+
+## Key pages
+- [Home](https://australiaweb.net/)
+- [FAQ](https://australiaweb.net/faq/)
+- [Explore by State](https://australiaweb.net/explore/)
+- [New South Wales](https://australiaweb.net/explore/nsw/)
+- [Victoria](https://australiaweb.net/explore/vic/)
+- [Queensland](https://australiaweb.net/explore/qld/)
+- [Western Australia](https://australiaweb.net/explore/wa/)
+- [South Australia](https://australiaweb.net/explore/sa/)
+- [Tasmania](https://australiaweb.net/explore/tas/)
+- [Northern Territory](https://australiaweb.net/explore/nt/)
+- [Australian Capital Territory](https://australiaweb.net/explore/act/)
+- [City & town guides](https://australiaweb.net/locations/)
+- [Travel Guides](https://australiaweb.net/travel-road-trips/)
+- [Road trip routes](https://australiaweb.net/travel-road-trips/routes-2/)
+- [Coastal drives](https://australiaweb.net/travel-road-trips/coastal-drives/)
+- [National parks](https://australiaweb.net/travel-road-trips/national-parks/)
+- [Outback trips](https://australiaweb.net/travel-road-trips/outback-trips/)
+
+## Sitemap
+- https://australiaweb.net/wp-sitemap.xml

@@ -1,0 +1,3 @@
+<?php /* BMC support footer link (undo: delete this file) */
+if(!defined('BMC_L'))define('BMC_L','<div class="bmc-support" style="text-align:center;font-size:13px;padding:10px 0;opacity:.8"><a href="https://buymeacoffee.com/aussieloo" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">☕ Support us</a></div>');
+if(!is_admin() && php_sapi_name()!=='cli' && empty($_SERVER['HTTP_X_REQUESTED_WITH'])){ ob_start(function($s){ if(stripos($s,'</body>')===false||strpos($s,'buymeacoffee.com/aussieloo')!==false)return $s; $i=strripos($s,'</body>'); return substr($s,0,$i).BMC_L.substr($s,$i); }); }

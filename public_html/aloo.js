@@ -1,0 +1,7 @@
+(function(){if(window.__aloo)return;window.__aloo=1;var s=document.currentScript,strict=(s&&s.getAttribute("data-strict")==="1")||/(^|\.)(australiaweb\.net|ausstay\.app)$/.test(location.hostname);
+function tz(){try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone||"";return /^Australia\//.test(z)?"AU":(z?"X":"")}catch(e){return""}}
+function show(c){if(c==="AU"||(!strict&&c==="")){var d=document.createElement("div");d.className="aloo-line";d.style.cssText="text-align:center;font-size:13px;line-height:1.4;padding:8px 12px 14px;opacity:.85;clear:both;display:block;width:100%;flex-basis:100%;box-sizing:border-box";var a=document.createElement("a");a.href="https://aussieloo.com/";a.textContent=String.fromCodePoint(0x1F6BB)+" Need a public toilet? Aussie Loo \u2192";a.style.cssText="color:inherit;text-decoration:underline";d.appendChild(a);document.body.appendChild(d);}}
+function go(){var c=null;try{c=sessionStorage.getItem("aloo_cc")}catch(e){}if(c!==null)return show(c);
+var x=new XMLHttpRequest();x.open("GET","/cdn-cgi/trace");x.timeout=3000;x.onload=function(){var m=x.status==200&&/loc=([A-Z]{2})/.exec(x.responseText);fin(m?m[1]:tz())};x.onerror=x.ontimeout=function(){fin(tz())};x.send();}
+function fin(c){c=(c==="X")?"XX":c;try{sessionStorage.setItem("aloo_cc",c)}catch(e){}show(c)}
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",go);else go();})();

@@ -1,0 +1,45 @@
+# secrets and live config - NEVER commit
+wp-config.php
+public_html/wp-config.php
+.env
+.env.*
+*.pem
+*.key
+!*.key.example
+*.sqlite
+*.sqlite3
+*.sql
+*.sql.gz
+.secrets/
+rclone.conf
+as-keys.php
+*-keys.php
+*.log
+# generated / live data
+public_html/wp-content/uploads/
+public_html/wp-content/cache/
+public_html/wp-content/updraft/
+public_html/wp-content/wflogs/
+public_html/wp-content/upgrade*/
+public_html/wp-content/object-cache.php
+public_html/wp-content/advanced-cache.php
+public_html/aw-static/
+public_html/wp-admin/
+public_html/wp-includes/
+public_html/wp-content/plugins/*
+!public_html/wp-content/plugins/aw-places/
+!public_html/wp-content/plugins/listing-claim/
+!public_html/wp-content/plugins/localaus-footer/
+!public_html/wp-content/plugins/localaus-hardening/
+public_html/wp-content/themes/
+public_html/private/
+# backups and tool junk
+*.bak
+*.bak-*
+*.orig
+*.zip
+*.tar.gz
+node_modules/
+.DS_Store
+.idea/
+.vscode/
