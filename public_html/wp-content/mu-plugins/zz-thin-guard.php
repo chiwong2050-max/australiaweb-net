@@ -31,7 +31,16 @@ add_action('tg_rebuild','tg_rebuild'); function tg_rebuild(){ global $wpdb; @set
     $f=['address','phone','web','hours']; $sel=[]; foreach($f as $k) $sel[]="(SELECT COUNT(*)>0 FROM {$wpdb->postmeta} m WHERE m.post_id=p.ID AND m.meta_key='".esc_sql($px.$k)."' AND m.meta_value<>'')";
     $sel[]="(SELECT COUNT(*)>0 FROM {$wpdb->postmeta} m WHERE m.post_id=p.ID AND m.meta_key='_thumbnail_id')";
     $ids=array_map('intval',$wpdb->get_col($wpdb->prepare("SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type=%s AND p.post_status='publish' AND CHAR_LENGTH(TRIM(p.post_content))<80 AND (".implode('+',$sel).")<2",$pt))); }
-  set_transient('tg_data_v1',['terms'=>$t,'thin_ids'=>$ids,'built'=>time()],2*DAY_IN_SECONDS); }
+  set_transient('tg_data_v1',['terms'=>$t,'thin_ids'=>$ids,'built'=>time()],2*DAY_IN_SECONDS);
+  set_transient('tg_thin_ids_v1',$ids,2*DAY_IN_SECONDS); }
+/* memlog-20261209: hot per-request path (robots filters on every page, incl. 630k place pages) only needs
+   the small thin_ids list, not the ~155k-entry term-count map. Read it from its own small transient so place
+   pages stop unserialising the whole map. Falls back to (and self-heals from) the combined blob. */
+function tg_thin_ids(){ static $ids=null; if($ids!==null) return $ids;
+  $x=get_transient('tg_thin_ids_v1');
+  if(is_array($x)) return $ids=$x;
+  $d=tg_data(); $ids=(is_array($d)&&isset($d['thin_ids'])&&is_array($d['thin_ids']))?$d['thin_ids']:[];
+  set_transient('tg_thin_ids_v1',$ids,2*DAY_IN_SECONDS); return $ids; }
 add_action('init',function(){ if(!wp_next_scheduled('tg_rebuild_daily')) wp_schedule_event(time()+3600,'daily','tg_rebuild_daily'); });
 add_action('tg_rebuild_daily','tg_rebuild');
 
@@ -42,7 +51,7 @@ function tg_is_thin_view(){ static $r; if($r!==null) return $r;
   if(is_author()||is_search()||is_date()||is_attachment()) return $r=true;
   if(is_category()||is_tag()||is_tax()){ $o=get_queried_object(); if($o instanceof WP_Term && tg_term_thin($o)) return $r=true; }
   if(is_singular()){ $id=get_queried_object_id(); $c=tg_cfg();
-    if(in_array($id,tg_data()['thin_ids'],true)) return $r=true;
+    if(in_array($id,tg_thin_ids(),true)) return $r=true;
     if(is_page()){ foreach(['atbdp_location'=>'at_biz_dir-location','atbdp_category'=>'at_biz_dir-category','atbdp_tag'=>'at_biz_dir-tags'] as $qv=>$tx){ $sl=get_query_var($qv);
         if($sl){ $t=get_term_by('slug',$sl,$tx); return $r=($t && tg_term_thin($t)); } } }
     if(!empty($c['skip_pages']) && is_page() && in_array(get_post_field('post_name',$id),$c['skip_pages'],true)) return $r=true; }
@@ -57,13 +66,13 @@ function tg_thin_term_ids($tax){ $d=tg_data(); $out=[]; $min=(substr($tax,-4)===
   if(!$d['built']) return []; foreach(get_terms(['taxonomy'=>$tax,'hide_empty'=>false,'fields'=>'ids']) as $id){ if(($d['terms'][$id]??0)<$min) $out[]=(int)$id; } return $out; }
 add_filter('wp_sitemaps_taxonomies_query_args',function($a,$tax){ $x=tg_thin_term_ids($tax); if($x) $a['exclude']=array_merge((array)($a['exclude']??[]),$x); return $a; },20,2);
 add_filter('wp_sitemaps_taxonomies',function($t){ unset($t['post_tag']); return $t; });
-add_filter('wp_sitemaps_posts_query_args',function($a,$pt){ $x=tg_data()['thin_ids']; $c=tg_cfg();
+add_filter('wp_sitemaps_posts_query_args',function($a,$pt){ $x=tg_thin_ids(); $c=tg_cfg();
   if($x) $a['post__not_in']=array_merge((array)($a['post__not_in']??[]),$x);
   if($pt==='page' && !empty($c['skip_pages'])){ foreach($c['skip_pages'] as $s){ $p=get_page_by_path($s); if($p) $a['post__not_in'][]=$p->ID; } }
   return $a; },20,2);
 add_filter('rank_math/sitemap/entry',function($url,$type,$obj){
   if($type==='term' && $obj instanceof WP_Term && tg_term_thin($obj)) return false;
-  if($type==='post' && is_object($obj)){ if(in_array((int)$obj->ID,tg_data()['thin_ids'],true)) return false; $c=tg_cfg();
+  if($type==='post' && is_object($obj)){ if(in_array((int)$obj->ID,tg_thin_ids(),true)) return false; $c=tg_cfg();
     if(!empty($c['skip_pages']) && $obj->post_type==='page' && in_array($obj->post_name,$c['skip_pages'],true)) return false; }
   return $url; },20,3);
 
