@@ -1,0 +1,16 @@
+# Keep line endings consistent with the Linux server (LF),
+# regardless of the OS the repo is checked out on.
+* text=auto eol=lf
+
+# Binary files - never touch line endings.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.mp3 binary
+*.woff binary
+*.woff2 binary
+*.zip binary
+*.gz binary
