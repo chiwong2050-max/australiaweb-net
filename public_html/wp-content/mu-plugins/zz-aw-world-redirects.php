@@ -7,7 +7,11 @@ if(!defined('ABSPATH')) exit;
 add_action('template_redirect',function(){
   $path=(string)parse_url($_SERVER['REQUEST_URI']??'/',PHP_URL_PATH);
   if(!preg_match('#^/(world|places)/#',$path)) return;
-  $f=__DIR__.'/aw-world-redirects.json'; if(!is_readable($f)) return; $m=json_decode(file_get_contents($f),true); if(!is_array($m)) return;
+  $f=__DIR__.'/aw-world-redirects.json'; if(!is_readable($f)) return;
+  /* Phase 3: keep the ~99 KB map in the object cache (Redis on the live server) instead of reading + json_decoding
+     the file on every /world/ and /places/ request. Keyed by file mtime so edits are picked up. No behaviour change. */
+  $mk='aw_wr_'.filemtime($f); $m=wp_cache_get($mk,'awwr');
+  if(!is_array($m)){ $m=json_decode((string)file_get_contents($f),true); if(!is_array($m)) return; wp_cache_set($mk,$m,'awwr',DAY_IN_SECONDS); }
   $to=null; $home=home_url('/');
   if(preg_match('#^/world/([^/]+)/(.*)$#',$path,$x) && isset($m['hubs'][$x[1]])){ $n=$m['hubs'][$x[1]]; $to=$n==='*world'?$home.'world/':$home.'world/'.$n.'/'.$x[2]; }
   elseif(preg_match('#^/places/state/([^/]+)/#',$path,$x) && isset($m['states'][$x[1]])){ $n=$m['states'][$x[1]]; $to=$n==='*world'?$home.'world/':$home.'world/'.$n.'/'; }

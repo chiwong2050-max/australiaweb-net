@@ -77,3 +77,90 @@ logic.
 - `zz-thin-guard.php`: restore from git (`git checkout -- public_html/wp-content/mu-plugins/zz-thin-guard.php`).
   The change is purely a read-path optimisation; reverting restores the old (slower) behaviour with
   no content or routing difference.
+
+---
+
+# PERF-NOTES — Phase 3 mobile speed (2026-12-09)
+
+Most visitors are on phones. The job was to remove work *we* add on the page, without touching AdSense,
+robots/noindex, caching rules or the EWWW/WebP image setup.
+
+## What was already in place (audited, left as-is)
+
+| Area | State | Where |
+|------|-------|-------|
+| Language picker inline data | Fixed earlier (speed-20261203): only the current path's entry is sent, not the old ~274 KB manifest. Confirmed no large inline array remains. | `zz-aw-langpicker.php` |
+| Maps load lazily | Leaflet's JS + CSS are injected only after the map element enters view (`IntersectionObserver`, `rootMargin:300px`). A light placeholder (`#awh-map`/`#awp-map` = fixed height + `background:#EFEBE0`) reserves the space, so no layout shift. | `aw-home.php` |
+| Duplicate map libraries | Leaflet is loaded once per map page only (`awh_leaflet()` from unpkg; AusStay `.aw-as-map` uses the local copies under `aw-map-assets/` on a tap). No page loads both. | `aw-home.php`, `aw-map-assets/aw-map.js` |
+| Two-finger map rule | Kept: one finger scrolls the page, two fingers move the map, ctrl/⌘+wheel zooms, plus a hint + "Move map" button. Applied to every Leaflet map. | `zz-catx-map-touch.php` (shared — not changed) |
+| Images | `aw_photo_img()` already emits `width`/`height`/`srcset`/`decoding`, `loading="lazy"` below the fold and `fetchpriority="high"` on the first main image only. Card/gem thumbnails use fixed CSS heights so they cannot shift. EWWW/WebP untouched. | `aw-speed.php`, `aw-home.php`, `aw-discover.php` |
+| Defer our own scripts | Non-critical JS is deferred (menu, gtranslate, superpwa, lazysizes, share, leaflet, …); ad scripts are explicitly excluded. | `zz-q4-mobile-speed.php`, `aw-speed.php` |
+| Resource hints | Only hosts really used are hinted: `stats.australiaweb.net` preconnect (analytics loads on every page); `media.tezza.dev` scoped to its own sites. No wasted preconnects on australiaweb.net. | `zz-q4-mobile-speed.php` |
+
+## Changes made in Phase 3
+
+### 1. `zz-aw-world-redirects.php` — stop re-reading a 99 KB JSON on every place/world request
+
+The redirect map (`aw-world-redirects.json`, ~99 KB) was read and `json_decode`d on **every** `/world/*`
+and `/places/*` request — i.e. on all 630k place pages — just to check a handful of renamed slugs.
+
+The decoded map is now kept in the **object cache** (Redis on the live server), keyed by the file's
+mtime, with the file read as the fallback. First request after a deploy/edit reads the file; the rest
+are a single cache fetch. Behaviour is identical (same matches, same 301s). With no persistent object
+cache it simply falls back to the old per-request read.
+
+### 2. `aw-home.php` — cache the home-page "Hidden gems" list
+
+`awh_gems()` ran `get_posts()` (50 gems) plus per-post title/permalink/thumbnail lookups on every home
+page load. It is now cached for 6 hours (transient `awh_gems_v1`) with a per-request static guard, and
+the cache is cleared automatically when a gem is saved (`save_post_gem`). Output is unchanged. This
+removes that query set from the home page render path (Phase 3 item 6).
+
+Also added `decoding="async"` to the gem thumbnails (they already had `loading="lazy"`).
+
+### 3. `zz-aw-perf-hints.php` (new, small) — map-host resource hints, map pages only
+
+Adds `dns-prefetch` for the hosts a map really uses — `unpkg.com` (Leaflet) and
+`a/b/c.tile.openstreetmap.org` (tiles) — **only** on the `[aw_home]` page and single place pages that
+have coordinates. `dns-prefetch` is just a DNS lookup, so it does not open a connection for a map the
+visitor may never scroll to. No ad, robots or AdSense code is touched. Undo: delete the file.
+
+## Files changed in Phase 3
+
+- `public_html/wp-content/mu-plugins/zz-aw-world-redirects.php` (object-cache the redirect map)
+- `public_html/wp-content/mu-plugins/aw-home.php` (cache `awh_gems()`, `decoding="async"` on gem images)
+- `public_html/wp-content/mu-plugins/zz-aw-perf-hints.php` (new; map-host dns-prefetch on map pages)
+- no new database table; one new transient (`awh_gems_v1`, 6 h); no option added
+- no shared `zz-catx-*` / `000-catx-*` file was changed
+
+## Still to do (must be run by the admin on the live site)
+
+Phase 3 acceptance asks for **Lighthouse mobile** on the home page, one state page, one place page and
+one world page, before and after, with the numbers written here. Lighthouse needs a real phone-class
+run against the live site and cannot be produced from this workspace. Please run it and drop the four
+score sets (Performance / LCP / CLS / TBT) below; the target is CLS < 0.1 and LCP < 2.5 s, and no score
+should end up worse. Also confirm on a real phone that maps still need two fingers and that there are
+no console errors, and that ads, cookie/consent and sign-in still work.
+
+```
+BEFORE                             PERFORMANCE   LCP    CLS    TBT
+Home      /                        
+State     /explore/nsw/            
+Place     /places/nsw/<a place>/   
+World     /world/japan/            
+
+AFTER                              PERFORMANCE   LCP    CLS    TBT
+Home      /                        
+State     /explore/nsw/            
+Place     /places/nsw/<a place>/   
+World     /world/japan/            
+```
+
+## Undo (Phase 3)
+
+- `zz-aw-perf-hints.php`: delete the file.
+- `aw-home.php` / `zz-aw-world-redirects.php`: restore from git
+  (`git checkout -- public_html/wp-content/mu-plugins/aw-home.php public_html/wp-content/mu-plugins/zz-aw-world-redirects.php`).
+  Both are read-path optimisations only — reverting restores the old (slower) behaviour with no content,
+  routing, robots or ad difference.
+
