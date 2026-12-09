@@ -60,8 +60,9 @@ function awbc_nav() {
   return '<nav class="awbc" aria-label="Breadcrumb"><ol>' . $o . '</ol></nav>';
 }
 function awbc_print() { static $done = false; if ($done) return; $h = awbc_nav(); if ($h === '') return; $done = true; echo $h; }
+/* Below the menu bar, just above the page/archive title (generate_before_content runs inside <main>,
+   once per request; we do NOT hook generate_after_header, which sits between the title bar and the menu). */
 add_action('generate_before_content', 'awbc_print', 5);
-add_action('generate_after_header', 'awbc_print', 5);
 
 add_action('wp_head', function () {
   if (!awbc_trail()) return;

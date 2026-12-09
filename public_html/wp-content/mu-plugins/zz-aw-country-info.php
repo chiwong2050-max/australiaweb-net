@@ -17,7 +17,9 @@ function awci_data() {
 function awci_cc() {
   if (!is_page()) return '';
   $o = get_queried_object(); if (!$o) return '';
-  $cc = strtoupper((string) get_post_meta($o->ID, '_aww_hub_cc', true));
+  $cc = (string) get_post_meta($o->ID, '_aww_hub_cc', true);
+  if ($cc === '') $cc = (string) get_post_meta($o->ID, '_aw_world_hub', true); // live country pages store the hub here
+  $cc = strtoupper($cc);
   return preg_match('/^[A-Z]{2}$/', $cc) ? $cc : '';
 }
 /* The country's own type pages that really have places (so we never link to a 404) */

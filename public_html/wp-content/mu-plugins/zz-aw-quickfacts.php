@@ -1,11 +1,12 @@
 <?php
 /* zz-aw-quickfacts (Phase 2, 2026-12-09): a compact "Quick facts" card near the top of every
    aw_place page, plus an honest "still collecting" note when a place has almost no real data.
-   Shows ONLY what exists (type/area/state, opening hours, website, phone, accessibility); hides empty rows.
-   Does not repeat what other blocks already add (type/area/state links live in aw-home.php chips; Google/Apple
-   directions live in zz-aw-mapdir.php; hours/phone/website prose lives in zz-cxe-show.php) - here they are plain text.
-   A place page with too little data gets a small note + an outlined "Suggest a fix" link that jumps to the
-   existing Report-a-problem button (#rp-box), not a new form. No remote calls. Undo: delete this file. */
+   Shows ONLY what exists (place type, area, state/country, accessibility) and hides empty rows.
+   Opening hours, website and phone are deliberately NOT repeated here - the existing contact box
+   (zz-cxe-show.php) already shows them, so each detail appears once. Type/area/state links live in
+   aw-home.php chips. A place page with too little data gets a small note + an outlined "Suggest a fix"
+   link that jumps to the existing Report-a-problem button (#rp-box), not a new form. No remote calls.
+   Undo: delete this file. */
 if (!defined('ABSPATH')) exit;
 
 function awqf_state_name($term) {
@@ -44,18 +45,12 @@ add_filter('the_content', function ($html) {
   $ty = wp_get_object_terms($id, 'aw_type', ['fields' => 'names']);
   $ar = wp_get_object_terms($id, 'aw_area', ['fields' => 'names']);
   $so = wp_get_object_terms($id, 'aw_state');
-  $hours = trim((string) get_post_meta($id, '_aw_hours', true)); if ($hours === '') $hours = trim((string) get_post_meta($id, '_cxe_hours', true));
-  $web   = trim((string) get_post_meta($id, '_aw_website', true));
-  $phone = trim((string) get_post_meta($id, '_aw_phone', true));
   $acc   = awqf_access($id);
 
   $rows = '';
   if ($ty && !is_wp_error($ty)) $rows .= '<dt>' . esc_html(awui('Place type')) . '</dt><dd>' . esc_html(implode(', ', $ty)) . '</dd>';
   if ($ar && !is_wp_error($ar)) $rows .= '<dt>' . esc_html(awui('Area')) . '</dt><dd>' . esc_html(implode(', ', $ar)) . '</dd>';
   if ($so && !is_wp_error($so)) $rows .= '<dt>' . esc_html(awui('State or country')) . '</dt><dd>' . esc_html(implode(', ', array_map('awqf_state_name', $so))) . '</dd>';
-  if ($hours !== '') $rows .= '<dt>' . esc_html(awui('Opening hours')) . '</dt><dd>' . esc_html($hours) . '</dd>';
-  if ($web !== '') { $u = preg_match('#^https?://#i', $web) ? $web : 'https://' . $web; $rows .= '<dt>' . esc_html(awui('Website')) . '</dt><dd><a href="' . esc_url($u) . '" rel="noopener nofollow" target="_blank">' . esc_html(preg_replace('#^https?://#i', '', $web)) . '</a></dd>'; }
-  if ($phone !== '') $rows .= '<dt>' . esc_html(awui('Phone')) . '</dt><dd><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/', '', $phone)) . '">' . esc_html($phone) . '</a></dd>';
   if ($acc !== '') $rows .= '<dt>' . esc_html(awui('Accessibility')) . '</dt><dd>' . esc_html($acc) . '</dd>';
 
   if ($rows === '') return $html; // nothing to show; the thin-data note (priority 30) handles near-empty pages
