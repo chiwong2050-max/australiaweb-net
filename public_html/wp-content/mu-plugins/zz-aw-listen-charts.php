@@ -31,6 +31,11 @@ function awlc_listen_btn($stem) {
 
 add_action('wp_head', function () {
   if (is_admin()) return;
+  /* Phase 4 (2026-12-09): only print the Listen/chart CSS where the markup is actually rendered
+     (place singles + aw_area term pages, see the_content filter and wp_footer below). Saves ~1.2 KB
+     on every other page (home, state, world, country). The translated static pages served by
+     zz-awi18n.php carry their own inline styles, so they are unaffected. */
+  if (!is_singular('aw_place') && !is_tax('aw_area')) return;
   static $once = 0; if ($once++) return;
   echo '<style id="awlc-css">
 .awlc-listen{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc}
@@ -54,6 +59,9 @@ add_filter('the_content', function ($html) {
 
 add_action('wp_footer', function () {
   if (is_admin()) return;
+  /* Phase 4 (2026-12-09): the "Listen" click handler is only needed where an .awlc-play button
+     exists (place singles / aw_area pages). Skip it elsewhere to save ~0.7 KB. */
+  if (!is_singular('aw_place') && !is_tax('aw_area')) return;
   if (is_tax('aw_area')) {
     $t = get_queried_object();
     if ($t && !is_wp_error($t)) {

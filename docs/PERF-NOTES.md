@@ -164,3 +164,158 @@ World     /world/japan/
   Both are read-path optimisations only — reverting restores the old (slower) behaviour with no content,
   routing, robots or ad difference.
 
+---
+
+# PERF-NOTES — Phase 4 extras: lighter place pages + no layout shift (2026-12-09)
+
+Measured baseline (mobile Lighthouse 12.8.2, lab): home 60-65, place page 50-59, LCP ~5.4 s on the
+place page. Place pages ~6.0-6.8 MB / 241-272 requests; home ~5.5 MB. CLS is jumpy (0 in some runs,
+0.37-0.39 in others) and Lighthouse attributes it to `nav#site-navigation` and `div#page`.
+
+## Job A — what makes a place page heavy (ours vs third-party)
+
+All our own figures below are **exact** (file sizes in this repo). Third-party figures are the size the
+browser receives and must be read from the Lighthouse report — the CDN files are not in this repo, so
+an order-of-magnitude hint is given and marked *(confirm)*.
+
+### Ours (we control these)
+
+| Asset | Size | Requests | Notes |
+|-------|------|----------|-------|
+| `catx-voice-lang.js` | **27.3 KB** | 1 (deferred) | Voice search + language banner + 🔊 read-aloud. Biggest single own asset. Shared `catx-*`. |
+| `catx-crosslinks.js` + JSON | **9.9 KB** | 0 (inlined) | "More Aussie apps / You might also need", inlined in `wp_footer`. Shared `catx-*`. |
+| `catx-lang-btn.js` | **9.0 KB** | 0 (inlined) | Header language button, inlined in `wp_footer`. Shared `catx-*`. |
+| `aw-share.js` | 4.6 KB | 1 (deferred) | Share sheet. |
+| `aw-share-images.js` | 3.9 KB | 1 (deferred) | Hooks images / h1 to the share sheet. |
+| `aw-local-first.js`, `wx.js`, `aloo.js` | 9.2 + 9.0 + 1.4 KB | up to 3 | Feature scripts (local-first, weather, misc). |
+| Inline CSS/JS in mu-plugins (`awh-css`, `catx-vl-css`, `awlc-css`, `awmd-css`+`awmd-js`, `catx-ml-css`+js, `awp` map JS, `awbn` PWA style+js, `awpe-css`) | ~15 KB total | 0 (inlined) | Repeated on every page; see Job A item 5. |
+| Leaflet (map) | 144 KB JS + 14 KB CSS | 2, **only when a map scrolls into view** | From `unpkg.com`; local copies (`aw-map-assets/leaflet.js` 144 KB, `markercluster` 33 KB) load only on tap. |
+| **Ours, place page total** | **~75 KB** | **~5-8 requests** | ≈1% of the 6.0-6.8 MB page. |
+
+### Third-party (do NOT remove / delay / change — listed so we know the share we cannot touch)
+
+| Script | Host | Size *(confirm)* |
+|--------|------|------------------|
+| AdSense loader / ad units (`adsbygoogle.js`) | `pagead2.googlesyndication.com` | ~30-45 KB per unit + ad iframes/creatives |
+| Funding Choices / consent | `fundingchoicesmessages.google.com` | ~60-80 KB |
+| Skimlinks | `skimresources.com` | ~40-60 KB |
+| Analytics | `stats.australiaweb.net` | small (~2-10 KB) |
+| GTranslate (`element.js` etc.) | `translate.google.com` | ~25-40 KB |
+| SuperPWA service worker / manifest | local | small |
+
+Result: the ~6.0-6.8 MB on a place page is almost entirely **images** (hero + cards, served by the
+EWWW/WebP pipeline we must not change) and **third-party** — the code *we* own is ~75 KB (~1%). That is
+why Phase 4 is mostly an audit on the weight side, and why the meaningful deliverable is the CLS fix.
+
+### Job A items — status
+
+2. **Images** — `aw_photo_img()` already emits `width`/`height`/`srcset`/`decoding`, `loading="lazy"`
+   below the fold and `fetchpriority="high"` on the first image only; `zz-q4-mobile-speed.php` adds
+   `decoding="async"` + `loading="lazy"` to any `<img>` still missing them; card/gem thumbs use fixed
+   CSS heights. EWWW/WebP untouched. Nothing to change.
+3. **Maps** — Leaflet JS/CSS are injected only when the map nears the viewport (`IntersectionObserver`,
+   `rootMargin:300px`) behind a fixed-height placeholder, so no shift; the two-finger rule is kept.
+   Nothing to change.
+4. **Our scripts** — non-critical JS already deferred (`zz-q4-mobile-speed.php` allowlist, ad scripts
+   excluded); QR code loads only on `?print-flyer=1`; the audio "Listen" player loads its MP3 only on
+   play; share loads deferred. **One trim done** (see below). `aw-share-images.js` only enhances, so it
+   cannot be dropped, but it is deferred.
+5. **Inline blocks in mu-plugins** — the big repeats are `catx-lang-btn.js` (9.0 KB) and
+   `catx-crosslinks.js` (9.9 KB), both inlined on every page because some hosts block the
+   `/wp-content/mu-plugins/` path (see the comments in those plugins). Inlining costs bytes but no
+   request; splitting them out would be a shared-file change on ~25 files, so it is documented, not done.
+6. **Third-party** — only listed above; nothing changed.
+
+### The one Job A trim made
+
+`zz-aw-listen-charts.php`: the `#awlc-css` block (~1.2 KB) and the `.awlc-play` click handler (~0.7 KB)
+were printed on **every** front-end page, but the Listen button / chart only exist on place singles and
+`aw_area` term pages. They are now gated to `is_singular('aw_place') || is_tax('aw_area')`. Saves ~1.9 KB
+on home, state, type, world and country pages. The translated static pages in `zz-awi18n.php` carry their
+own inline styles, so they are unaffected. No visible change.
+
+## Job B — stop the layout shift (nav#site-navigation + div#page)
+
+### What moves them (audited)
+
+| Cause | Where | In flow? |
+|-------|-------|----------|
+| `.menu-toggle` gets `min-height/min-width:44px` and `width:auto;max-content;margin-left:auto` + the visible "Menu"/"Close" text **only at the very end** (its CSS is printed in `wp_footer` priority 99, the text is added by JS at DOMContentLoaded) | `zz-catx-menu-label.php`, `catx-ml-js` | Yes — header grows after paint |
+| `#catx-lang-btn` is **injected into the header** at DOMContentLoaded, with its stylesheet added at the same moment | `catx-lang-btn.js` | Yes |
+| `#catx-vl-hello` greeting banner is `insertBefore`'d as `body.firstChild` on the home page (shown once) | `catx-voice-lang.js` `greet()` | Yes — home only |
+| `#catx-g-me` bar is `insertBefore`'d as `body.firstChild` when logged in | `zz-catx-google-login.php` | Yes — logged-in only |
+| `.catx-vl-note` "Also searching for…" note inserted as the first child of `main` | `catx-voice-lang.js` `note()` | Yes — only on translated searches |
+| `#catx-vl-banner`, `#catx-vl-switch`, `#catx-vl-speak` | `catx-voice-lang.js` | No — `position:fixed` |
+| `.awbn` bottom mobile bar | `aw-pwa.php` | No — fixed to the bottom |
+
+Fonts: the site uses a **system font stack** (`aw-modern-ui.css`), so there is no web font to preload
+and no font-swap shift. Nothing to do (Job B item 3 is N/A).
+
+### The fix
+
+New small mu-plugin **`zz-aw-cls.php`** prints the exact menu-toggle / language-button rules (copied
+verbatim from `zz-catx-menu-label.php` and `catx-lang-btn.js`) in the `<head>` at `wp_head` priority 99
+— after the GeneratePress CSS but before the late footer copies. The header and menu bar therefore have
+their **final** size from the first paint, and the later copies are byte-identical, so nothing moves.
+
+It also reserves the mobile header height so a late control cannot grow it:
+`@media(max-width:768px){.inside-header,.main-navigation,.main-navigation .inside-navigation{min-height:48px}}`.
+
+No rule is new and nothing is restyled for looks. Desktop is untouched (the mobile toggle does not exist
+there). No ad code, placement, `ads.txt`, `robots` meta, `robots.txt` or noindex was touched.
+
+Not changed, and why: `#catx-vl-hello` (home) and `#catx-g-me` (logged-in) are injected as
+`body.firstChild` by shared `catx-*` files, so their space cannot be reserved with CSS without either
+editing those shared files or adding a permanent gap on the home page when the banner is not shown.
+They are documented here instead; on a normal (not-logged-in, repeat) visit they do not appear, so home
+CLS should be stable. If the live Lighthouse "layout shift" panel still names them, the owner can move
+the greeting to the bottom bar or reserve its height server-side.
+
+## Files changed in Phase 4
+
+- `public_html/wp-content/mu-plugins/zz-aw-cls.php` (new; early header/menu critical CSS)
+- `public_html/wp-content/mu-plugins/zz-aw-listen-charts.php` (gate Listen CSS/JS to the pages that use it)
+- no new database table; no new option/transient; **no shared `catx-*` / `000-catx-*` file edited**
+  (`zz-aw-listen-charts.php` is an `zz-aw-*` file; the change is additive and guarded, and is safe on the
+  sister sites that share the `aw_place` CPT)
+
+## Before → expected after
+
+```
+                                 BEFORE   EXPECTED AFTER   note
+Place page weight                6.0-6.8 MB   6.0-6.8 MB   dominated by images (EWWW/WebP) + third-party
+  of which our own code            ~75 KB       ~75 KB     we trimmed ~1.9 KB on non-place pages only
+Place page requests               241-272      241-272    dominated by images + third-party
+Home / state / type / world       -            ~1.9 KB less CSS+JS per page
+CLS (home / place / state)        0 to 0.39    < 0.1       menu-bar + header shift removed at the source
+```
+
+The honest position: on a place page our own code is ~1% of the bytes, so weight/requests barely move;
+the real, measurable win is CLS. Cutting the 6 MB images would need the EWWW/WebP pipeline or the theme
+image sizes, both out of scope for this phase.
+
+## Still to do (must be run by the admin on the live site)
+
+Phase 4 acceptance needs Lighthouse mobile before/after on home, one state page and one place page, with
+the CLS "layout shift" panel. Please run it and paste the numbers below. Target CLS < 0.1 in repeated
+runs; no ad/consent/sign-in change; no PHP warnings.
+
+```
+BEFORE                             PERFORMANCE   LCP    CLS    TBT
+Home      /
+State     /explore/nsw/
+Place     /places/nsw/<a place>/
+
+AFTER                              PERFORMANCE   LCP    CLS    TBT
+Home      /
+State     /explore/nsw/
+Place     /places/nsw/<a place>/
+```
+
+## Undo (Phase 4)
+
+- `zz-aw-cls.php`: delete the file (the footer JS copies still apply the identical rules; only the shift
+  returns).
+- `zz-aw-listen-charts.php`: restore from git
+  (`git checkout -- public_html/wp-content/mu-plugins/zz-aw-listen-charts.php`).
+

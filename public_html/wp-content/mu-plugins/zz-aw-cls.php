@@ -1,0 +1,42 @@
+<?php
+/* Plugin Name: AW CLS guard (Phase 4, 2026-12-09)
+   Purpose: stop the layout shift Lighthouse attributes to the menu bar (nav#site-navigation) and
+   the page container (div#page) moving after first paint.
+
+   Why it shifts (audited):
+     - zz-catx-menu-label.php printed its .menu-toggle CSS in wp_footer (priority 99), i.e. AFTER the
+       browser had already laid out and painted the header. The toggle only got its final
+       min-height/min-width/width at the very end, so the header - and everything below it, including
+       div#page - grew and jumped.
+     - catx-lang-btn.js injects #catx-lang-btn into the header at DOMContentLoaded and adds its own
+       stylesheet at that same moment, so the header reflows a second time after load.
+
+   Fix: print the SAME rules as early as possible - in the <head>, at wp_head priority 99 (after the
+   theme/GeneratePress CSS, before the footer copies). The header then has its final size from the
+   first paint, and the late footer copies / js-injected copies are identical, so nothing moves.
+
+   No rule here is new and nothing is restyled for looks - every declaration is copied from
+   zz-catx-menu-label.php and catx-lang-btn.js. The only additions are the mobile min-heights that
+   reserve the header/menu-bar space.
+
+   Undo: delete this file. The footer copy in zz-catx-menu-label.php and the js copy in
+   catx-lang-btn.js still apply the identical rules, so the site looks the same if this file is
+   removed (only the shift comes back). */
+if (!defined('ABSPATH')) exit;
+
+add_action('wp_head', function () {
+    if (is_admin()) return;
+    /* 1. menu-toggle = same rules zz-catx-menu-label.php prints (late) in wp_footer.
+       2. #catx-lang-btn = same rules catx-lang-btn.js injects at DOMContentLoaded.
+       3. mobile min-heights = reserve the header / menu bar height so a late control cannot grow it.
+       Desktop is left untouched (the mobile menu toggle does not exist there). */
+    echo '<style id="aw-cls">'
+      . '.menu-toggle,.wp-block-navigation__responsive-container-open{min-height:44px;min-width:44px;align-items:center;justify-content:center;gap:6px}'
+      . '.catx-ml{font-size:15px;font-weight:600;line-height:1;white-space:nowrap}'
+      . '.main-navigation .menu-toggle .mobile-menu{display:none!important}'
+      . '.main-navigation .menu-toggle{width:auto!important;max-width:max-content;margin-left:auto}'
+      . '#catx-lang-btn{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:44px;min-width:44px;padding:0 12px;margin:0 6px;border:1.5px solid currentColor;border-radius:999px;font:600 14px/1 system-ui,sans-serif;white-space:nowrap;background:transparent}'
+      . '#catx-lang-btn:focus-visible{outline:3px solid #2563eb;outline-offset:2px}'
+      . '@media(max-width:768px){.inside-header,.main-navigation,.main-navigation .inside-navigation{min-height:48px}}'
+      . '</style>' . "\n";
+}, 99);
