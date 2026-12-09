@@ -35,8 +35,13 @@ add_filter('term_link',function($u,$t,$tax){ if($tax!=='aw_type') return $u; if(
 /* AU-only counts */
 function awts_type_counts($stateSlugs){ global $wpdb; $in="'".implode("','",array_map('esc_sql',$stateSlugs))."'";
   return $wpdb->get_results("SELECT t.slug,t.name,COUNT(DISTINCT p.ID) c FROM {$wpdb->posts} p JOIN {$wpdb->term_relationships} r ON r.object_id=p.ID JOIN {$wpdb->term_taxonomy} x ON x.term_taxonomy_id=r.term_taxonomy_id AND x.taxonomy='aw_type' JOIN {$wpdb->terms} t ON t.term_id=x.term_id JOIN {$wpdb->term_relationships} r2 ON r2.object_id=p.ID JOIN {$wpdb->term_taxonomy} x2 ON x2.term_taxonomy_id=r2.term_taxonomy_id AND x2.taxonomy='aw_state' JOIN {$wpdb->terms} s ON s.term_id=x2.term_id AND s.slug IN ($in) WHERE p.post_type='aw_place' AND p.post_status='publish' GROUP BY t.term_id ORDER BY c DESC",ARRAY_A); }
-add_filter('pre_set_transient_awh_counts',function($c){ if(!is_array($c)) return $c; $c['type']=awts_type_counts(awts_au());
-  if(!empty($c['state'])){ $au=array_filter($c['state'],fn($s)=>in_array($s['slug'],awts_au(),true)); $c['total']=array_sum(array_map(fn($s)=>(int)$s['c'],$au)); } return $c; },20);
+add_filter('pre_set_transient_awh_counts',function($c){ if(!is_array($c)) return $c; global $wpdb;
+  /* AU-only type counts; keep whatever was there when the query failed or returned nothing. */
+  $t=awts_type_counts(awts_au()); if($t && empty($wpdb->last_error)) $c['type']=$t;
+  /* Australia-only total from the 8 Australian state rows. Never the worldwide count. Leave the total untouched when
+     the state list is missing, so awh_counts() in aw-home.php rejects the whole rebuild and keeps the last good copy. */
+  if(!empty($c['state'])){ $au=array_filter($c['state'],fn($s)=>in_array($s['slug'],awts_au(),true)); if($au) $c['total']=array_sum(array_map(fn($s)=>(int)$s['c'],$au)); }
+  return $c; },20);
 /* country page: type chips */
 function awts_country_types($slug){ $k='awts_ct_'.$slug; $d=get_transient($k); if(!is_array($d)){ $d=awts_type_counts([$slug]); set_transient($k,$d,12*HOUR_IN_SECONDS); } return $d; }
 add_filter('the_content',function($h){ if(!is_page()||!in_the_loop()||!is_main_query()||doing_filter('get_the_excerpt')) return $h; $cc=get_post_meta(get_the_ID(),'_aww_hub_cc',true)?:get_post_meta(get_the_ID(),'_aw_world_hub',true);

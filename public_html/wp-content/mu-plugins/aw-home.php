@@ -5,9 +5,31 @@ const AWH_ST=['nsw'=>['New South Wales',-32.2,147.0],'vic'=>['Victoria',-37.0,14
 function awh_gems(){ static $cache=null; if(is_array($cache)) return $cache; $cache=get_transient('awh_gems_v1'); if(is_array($cache)) return $cache; $AWG=['Tidbinbilla Nature Reserve'=>[-35.46305556,148.91333333],'Mataranka Thermal Pool'=>[-14.9549,133.0512],'Litchfield Magnetic Termite Mounds'=>[-13.27916667,130.87666667],'Karlu Karlu (Devils Marbles)'=>[-20.55,134.28333333],'Montezuma Falls'=>[-41.83,145.47],'Painted Cliffs, Maria Island'=>[-42.63333333,148.08333333],'Bay of Fires'=>[-41.137,148.308],'Coober Pedy'=>[-29.01111111,134.75555556],'Remarkable Rocks'=>[-35.97722222,136.67277778],'Naracoorte Caves'=>[-37.03611111,140.79763889],'Quokkas of Rottnest Island'=>[-32.005,115.515],'The Pinnacles'=>[-30.60583333,115.1575],'Wave Rock'=>[-32.44389,118.89828],'Hutt Lagoon Pink Lake'=>[-28.13333333,114.21666667],'Boodjamulla (Lawn Hill) Gorge'=>[-18.7022,138.485],'Mon Repos Turtle Encounter'=>[-24.7961,152.4405],'Undara Lava Tubes'=>[-18.20111111,144.59611111],'Lake McKenzie (Boorangoora), K&#8217;gari'=>[-25.4459,153.057],'MacKenzie Falls'=>[-37.111,142.417],'Phillip Island Penguin Parade'=>[-38.5106,145.1497],'Loch Ard Gorge'=>[-38.64658333,143.0705],'Kiama Blowhole'=>[-34.6718,150.8642],'Lord Howe Island'=>[-31.55416667,159.085],'Jenolan Caves'=>[-33.82055556,150.02138889]]; $out=[];
  foreach(get_posts(['post_type'=>'gem','numberposts'=>50,'post_status'=>'publish']) as $p){ $c=$AWG[html_entity_decode($p->post_title)]??null; $out[]=['id'=>$p->ID,'t'=>get_the_title($p),'u'=>get_permalink($p),'lat'=>$c[0]??null,'lng'=>$c[1]??null,'img'=>get_the_post_thumbnail_url($p,'medium')?:(preg_match('/(?:data-src|src)="(https:[^"]+)"/',$p->post_content,$mm)?html_entity_decode($mm[1]):'')]; } set_transient('awh_gems_v1',$out,6*HOUR_IN_SECONDS); return $cache=$out; }
 add_action('save_post_gem',function(){ delete_transient('awh_gems_v1'); });
-function awh_counts(){ $c=get_transient('awh_counts'); if($c) return $c; global $wpdb;
+/* home counts fix (counts-20261209): the heading total is ALWAYS the sum of the 8 Australian state rows, never the
+   worldwide aw_place count. A rebuild whose state query fails or comes back empty (e.g. the 8s statement limit cuts
+   it off) is treated as failed: the bad result is NOT cached, the last good copy (option aw_counts_last_good, not
+   autoloaded) is shown, and we retry after 5 minutes instead of caching a wrong number for 1 hour.
+   Undo: /root/bk/counts-20261209/ (restore aw-home.php + zz-aw-typescope.php). */
+function awh_last_good(){ $lg=get_option('aw_counts_last_good'); return (is_array($lg)&&!empty($lg['state']))?$lg:null; }
+function awh_counts(){ $c=get_transient('awh_counts'); if(is_array($c)) return $c;
+ /* after a failed rebuild, wait a few minutes before running the heavy state query again */
+ if(get_transient('awh_counts_retry')){ $lg=awh_last_good(); if($lg) return $lg; }
+ global $wpdb;
  $q=function($tax)use($wpdb){ return $wpdb->get_results($wpdb->prepare("SELECT t.slug,t.name,COUNT(*) c FROM {$wpdb->posts} p JOIN {$wpdb->term_relationships} r ON r.object_id=p.ID JOIN {$wpdb->term_taxonomy} x ON x.term_taxonomy_id=r.term_taxonomy_id AND x.taxonomy=%s JOIN {$wpdb->terms} t ON t.term_id=x.term_id WHERE p.post_type='aw_place' AND p.post_status='publish' GROUP BY t.term_id ORDER BY c DESC",$tax),ARRAY_A); };
- $c=['total'=>(int)wp_count_posts('aw_place')->publish,'state'=>$q('aw_state'),'type'=>$q('aw_type')]; $c=apply_filters('pre_set_transient_awh_counts',$c,HOUR_IN_SECONDS,'awh_counts'); set_transient('awh_counts',$c,HOUR_IN_SECONDS); return $c; }
+ $state=$q('aw_state'); $err_state=(string)$wpdb->last_error; $type=$q('aw_type');
+ $c=['total'=>(int)wp_count_posts('aw_place')->publish,'state'=>$state,'type'=>$type];
+ $c=apply_filters('pre_set_transient_awh_counts',$c,HOUR_IN_SECONDS,'awh_counts');
+ /* Australia-only total from the 8 Australian state rows, computed here so it is right even if filter order changes. */
+ $au=[]; if(!empty($c['state'])&&is_array($c['state'])) foreach($c['state'] as $s) if(defined('AWH_ST')&&isset(AWH_ST[$s['slug']])) $au[$s['slug']]=$s;
+ if(empty($au)||$err_state!==''){
+   /* rebuild failed: do not cache a bad number, show the last good copy, retry in 5 minutes */
+   set_transient('awh_counts_retry',1,5*MINUTE_IN_SECONDS);
+   $lg=awh_last_good(); if($lg) return $lg;
+   $c['state']=array_values($au); $c['total']=array_sum(array_map(fn($s)=>(int)$s['c'],$au)); return $c; }
+ $c['state']=array_values($au); $c['total']=array_sum(array_map(fn($s)=>(int)$s['c'],$au));
+ delete_transient('awh_counts_retry');
+ update_option('aw_counts_last_good',$c,false); /* not autoloaded; options do not expire */
+ set_transient('awh_counts',$c,HOUR_IN_SECONDS); return $c; }
 function awh_pins($s,$w,$n,$e,$lim=400,$exclude=0){ global $wpdb; $P=$wpdb->posts; $G=$wpdb->prefix.'aw_geo';
  /* load-20261105: use indexed aw_geo instead of CAST(postmeta) full scan. Undo: restore aw-home.php from /root/bk/load-20261105/ */
  return $wpdb->get_results($wpdb->prepare("SELECT p.ID id,p.post_title t,g.lat,g.lng FROM $G g JOIN $P p ON p.ID=g.post_id AND p.post_type='aw_place' AND p.post_status='publish' WHERE g.post_id<>%d AND g.lat BETWEEN %f AND %f AND g.lng BETWEEN %f AND %f LIMIT %d",$exclude,$s,$n,$w,$e,$lim),ARRAY_A); }
