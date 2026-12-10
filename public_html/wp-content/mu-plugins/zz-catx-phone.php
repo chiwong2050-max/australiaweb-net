@@ -64,17 +64,23 @@ function cxp_block(){ $x=cxp_ctx(); if(!$x) return ''; $q='"'.$x['name'].'" '.$x
   $h.='<input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">';
   $h.='<label style="display:block">'.esc_html(cxp_t('Phone number')).'<br><input name="phone" type="tel" inputmode="tel" maxlength="30" required style="width:100%;max-width:280px;padding:10px;font-size:16px"></label>';
   $h.='<label style="display:block;margin:8px 0"><input type="checkbox" name="owner" value="1"> '.esc_html(cxp_t("I'm the owner")).'</label>';
-  if($ts) $h.='<div class="cf-turnstile" data-sitekey="'.esc_attr($ts[0]).'"></div>';
+  if($ts) $h.='<div class="cf-turnstile" data-sitekey="'.esc_attr($ts[0]).'" style="min-height:65px"></div>';
   $h.='<button type="submit" style="padding:10px 16px;font-size:16px">'.esc_html(cxp_t('Send')).'</button> <button type="button" class="cxp-x" style="padding:10px 12px">'.esc_html(cxp_t('Cancel')).'</button><p class="cxp-m" role="status" style="margin:8px 0 0"></p></form></div>';
   return $h.cxp_js(); }
 
 function cxp_js(){ if(!cxp_ctx()) return ''; $o=''; $ts=function_exists('fb_ts_keys')?fb_ts_keys():null;
-  if($ts) $o.='<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
-  $L=wp_json_encode(['ok'=>cxp_t('Thanks! We will check it before it appears.'),'bad'=>cxp_t('Please enter a valid phone number.'),'err'=>cxp_t('Sorry, please try again later.')]);
-  $o.='<script>(function(){var api='.wp_json_encode(rest_url('catx/v1/phone')).',L='.$L.',t0=Date.now();document.querySelectorAll(".cxp").forEach(function(b){var f=b.querySelector(".cxp-f"),m=b.querySelector(".cxp-m");
-b.querySelector(".cxp-add").onclick=function(e){e.preventDefault();f.hidden=!f.hidden;if(!f.hidden)f.phone.focus();};b.querySelector(".cxp-x").onclick=function(){f.hidden=true;};
-f.onsubmit=function(e){e.preventDefault();var d=f.phone.value.replace(/\D/g,"");if(d.length<6||d.length>15){m.textContent=L.bad;return;}var fd=new FormData(f);fd.append("elapsed",Date.now()-t0);var s=f.querySelector("[type=submit]");s.disabled=true;
-fetch(api,{method:"POST",body:fd,credentials:"same-origin"}).then(function(r){return r.json().then(function(j){return[r.ok,j]})}).then(function(x){if(x[0]){m.textContent=L.ok;f.phone.value="";}else m.textContent=(x[1]&&x[1].message)||L.err;}).catch(function(){m.textContent=L.err;}).finally(function(){s.disabled=false;if(window.turnstile)try{turnstile.reset()}catch(e){}});};});})();</script>'; return $o; }
+  $L=wp_json_encode(['ok'=>cxp_t('Thanks! We will check it before it appears.'),'bad'=>cxp_t('Please enter a valid phone number.'),'err'=>cxp_t('Sorry, please try again later.'),'wait'=>cxp_t('Checking you\'re human, please wait…')]);
+  $o.='<script>(function(){var api='.wp_json_encode(rest_url('catx/v1/phone')).',SK='.wp_json_encode($ts?$ts[0]:'').',L='.$L.',t0=Date.now(),WAIT=15000;'
+.'function tsload(done){if(!SK)return;if(window.turnstile&&window.turnstile.render){done();return}if(window.__awTsLoad){window.__awTsLoad(done);return}done()}'
+.'document.querySelectorAll(".cxp").forEach(function(b){var f=b.querySelector(".cxp-f"),m=b.querySelector(".cxp-m"),bx=f.querySelector(".cf-turnstile"),wid=null,tok="",tsfail=0;'
+.'function start(){if(!SK||wid!==null||!bx)return;if(!(window.turnstile&&window.turnstile.render)){tsfail=1;return}try{wid=turnstile.render(bx,{sitekey:SK,callback:function(t){tok=t},"expired-callback":function(){tok=""}})}catch(e){tsfail=1}}'
+.'b.querySelector(".cxp-add").onclick=function(e){e.preventDefault();f.hidden=!f.hidden;if(!f.hidden){try{f.phone.focus()}catch(e){}tsload(function(){start();if(wid===null)tsfail=1})}};b.querySelector(".cxp-x").onclick=function(){f.hidden=true};'
+.'function go(){var fd=new FormData(f);fd.append("elapsed",Date.now()-t0);if(SK&&!tok)fd.append("aw_ts_lazy","1");var s=f.querySelector("[type=submit]");s.disabled=true;'
+.'fetch(api,{method:"POST",body:fd,credentials:"same-origin"}).then(function(r){return r.json().then(function(j){return[r.ok,j]})}).then(function(x){if(x[0]){m.textContent=L.ok;f.phone.value="";}else m.textContent=(x[1]&&x[1].message)||L.err;}).catch(function(){m.textContent=L.err;}).finally(function(){s.disabled=false;if(window.turnstile&&wid!==null)try{turnstile.reset(wid)}catch(e){}});}'
+.'f.onsubmit=function(e){e.preventDefault();var d=f.phone.value.replace(/\D/g,"");if(d.length<6||d.length>15){m.textContent=L.bad;return;}'
+.'tsload(function(){start();if(wid===null)tsfail=1});'
+.'if(SK&&!tok&&!tsfail){m.textContent=L.wait;var s=f.querySelector("[type=submit]");s.disabled=true;var t0w=Date.now();var iv=setInterval(function(){if(tok||tsfail||Date.now()-t0w>WAIT){clearInterval(iv);m.textContent="";s.disabled=false;go();}},250);return;}'
+.'go();};});})();</script>'; return $o; }
 
 /* placement: WP listings via the_content; custom renderers via output buffer */
 add_action('template_redirect',function(){ $c=cxp_cfg(); if(!$c||is_admin()) return; if(function_exists('cxcb_data')&&cxcb_data()) return;
@@ -97,7 +103,7 @@ add_action('rest_api_init',function(){ register_rest_route('catx/v1','/phone',['
   if($k==='wp'){ $c=cxp_cfg(); if(get_post_type((int)$id)!==($c['pt']??'')) return new WP_Error('bad','Bad listing',['status'=>400]); $name=get_the_title((int)$id); }
   global $wpdb; $ip=fb_iphash();
   if((int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM ".fb_table()." WHERE ip_hash=%s AND created>%s",$ip,gmdate('Y-m-d H:i:s',time()-3600)))>=5) return new WP_Error('rate',cxp_t('Sorry, please try again later.'),['status'=>429]);
-  if(($ts=fb_ts_keys())){ $v=wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify',['timeout'=>8,'body'=>['secret'=>$ts[1],'response'=>(string)$r['cf-turnstile-response']]]); $j=json_decode(wp_remote_retrieve_body($v),true); if(empty($j['success'])) return new WP_Error('ts',cxp_t('Sorry, please try again later.'),['status'=>400]); }
+  if(($ts=fb_ts_keys())){ $tok=sanitize_text_field((string)($r['cf-turnstile-response']??'')); if(!($tok==='' && !empty($r['aw_ts_lazy']))){ $v=wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify',['timeout'=>8,'body'=>['secret'=>$ts[1],'response'=>$tok]]); $j=json_decode(wp_remote_retrieve_body($v),true); if(empty($j['success'])) return new WP_Error('ts',cxp_t('Sorry, please try again later.'),['status'=>400]); } }
   $url=esc_url_raw(mb_substr((string)$r['url'],0,500)); if($url && wp_parse_url($url,PHP_URL_HOST)!==wp_parse_url(home_url(),PHP_URL_HOST)) $url='';
   $msg='Phone suggestion: '.$ph.' | owner: '.(!empty($r['owner'])?'yes':'no').' | listing: '.mb_substr($name,0,120).' [ref:'.$ref.'] (approve in wp-admin > Tools > Phone suggestions)';
   $wpdb->insert(fb_table(),['blog_id'=>get_current_blog_id(),'created'=>gmdate('Y-m-d H:i:s'),'type'=>'phone','message'=>$msg,'email'=>'','url'=>$url,'lang'=>substr(cxp_lang(),0,5),'ip_hash'=>$ip,'status'=>'new']);

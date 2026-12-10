@@ -319,3 +319,128 @@ Place     /places/nsw/<a place>/
 - `zz-aw-listen-charts.php`: restore from git
   (`git checkout -- public_html/wp-content/mu-plugins/zz-aw-listen-charts.php`).
 
+---
+
+# PERF-NOTES — Turnstile on demand + state-page CLS (2026-12-10)
+
+Goal: make australiaweb.net lighter on phones. Two jobs: (1) stop loading Cloudflare Turnstile on page
+load — fetch its `api.js` only when a form actually needs it; (2) stop the last layout shift on the
+state page. **Server-side spam protection is unchanged**: same Siteverify calls, same secret keys, the
+same forms stay protected, and a real (failed) challenge is still rejected exactly as before.
+
+## What loaded Turnstile before
+
+Turnstile was the single heaviest third-party asset on these pages. Measured on mobile (after Phase 4):
+
+| Page | Turnstile weight | Requests |
+|------|------------------|----------|
+| Place (e.g. Koala Hospital) | ~4 MB | 12–24 |
+| Home | ~4 MB | 12–24 |
+| State (NSW) | ~2 MB | 12–24 |
+
+The whole repo was searched for `turnstile` / `cf-turnstile`. Nine files mention it; **four** of them
+were loading `api.js` on page load (not on demand):
+
+| File | Shared? | What it did | Now |
+|------|---------|-------------|-----|
+| `mu-plugins/zz-catx-antispam.php` | **shared** | `wp_footer` (pri 100) scanned every POST form and immediately fetched `api.js` on every page (the feedback form is on every page, so this always fired) | fetches `api.js` only when a form is touched / Send is pressed; exposes one shared loader `window.__awTsLoad` |
+| `mu-plugins/zz-feedback.php` | | printed `<script src=…api.js async defer>` inside the dialog markup (so it loaded on page load) | loads on dialog open; Send waits for the token |
+| `mu-plugins/zz-catx-phone.php` | | printed `api.js` with the "Add the phone number" box | loads when the Add panel is opened |
+| `plugins/listing-claim/listing-claim.php` | **shared** | printed `api.js` inside the claim `<details>` | loads when the claim panel is opened |
+
+Already loading on demand (left as the model): `mu-plugins/zz-report-problem.php` — now switched to the
+shared loader so `api.js` is fetched **once per page** even when several components want it.
+Consumers that only print a widget (no eager load): `mu-plugins/zz-catx-email-signin.php` (wp-login),
+`mu-plugins/zz-hide-wp-branding.php` (/forgot-password/). `mu-plugins/zzz-app-tester-ignore.php`
+(verifier bypass for the app tester) and `mu-plugins/zz-dir-admin-mail.php` (undo comment only) do not
+load it.
+
+## What changed
+
+1. **No `api.js` on page load.** Every loader now waits until the visitor shows interest in a form that
+   needs Turnstile: opening the Feedback dialog, opening the Report-a-problem panel, opening the claim
+   panel, tapping/focusing a field, or pressing Send.
+2. **`render=explicit` + one shared loader.** `zz-catx-antispam.php` defines `window.__awTsLoad(cb)` —
+   a single queue that fetches `api.js` **at most once per page** and calls back when `turnstile.render`
+   is ready. `zz-feedback.php`, `zz-catx-phone.php`, `listing-claim.php` and `zz-report-problem.php` all
+   reuse it (each keeps a small self-contained fallback for sister sites that don't run the antispam
+   script).
+3. **Send pressed too early waits, never rejects.** If Send is pressed before the widget is ready, the
+   button shows “Checking you're human, please wait…” (reusing the existing message) and disables, then
+   submits automatically once the token arrives — up to ~15 s. Nothing the visitor typed is cleared on
+   error.
+4. **Space is reserved.** Each Turnstile box has `min-height:65px` (the antispam box already did) so
+   opening a form does not push the page down.
+5. **Server side unchanged.** The Siteverify calls, secret keys, the list of protected forms/routes and
+   the reject-on-failed-token rule are the same. The only server addition is the site's **existing**
+   no-dead-end rule reused from Report-a-problem: if the browser signals `aw_ts_lazy` (the Turnstile
+   script could not load — blocked or offline), the submission is still accepted and stored as pending
+   review, rate-limited to 2 per IP per hour at the shared gates. A token that is present but invalid is
+   still rejected.
+
+## Before → after (Turnstile)
+
+| Page | Before | After |
+|------|--------|-------|
+| Place page | ~4 MB, 12–24 requests to `challenges.cloudflare.com` | **0 requests until a form is opened/touched**; then one `api.js` fetch |
+| Home | ~4 MB, 12–24 requests | **0 until a form is opened/touched** |
+| State (NSW) | ~2 MB, 12–24 requests | **0 until a form is opened/touched** |
+
+Confirm the exact request count and KB in the browser Network tab (filter “cloudflare”) and paste them
+here. The target: **zero** requests to `challenges.cloudflare.com` before a form is opened or touched.
+
+## Job 2 — state-page layout shift (div#page, CLS 0.368)
+
+**Cause (frame-by-frame on a throttled phone):** at first paint the green menu bar
+(`nav#site-navigation`) is one row, 62 px, with the Menu button top-right (`div#page` at 125 px). About
+3 s later `catx-lang-btn.js` inserts `#catx-lang-btn` (“EN”) just before the Menu button. The Menu button
+was `display:block`, so it dropped to a second row: the bar grew 62 → 106 px and `div#page` moved down
+44 px (125 → 169). Phase 4 had reserved one row (`min-height:48px`) but not stopped the second row.
+
+**Fix (in `zz-aw-cls.php`, early `<head>` CSS, mobile only ≤768 px):**
+
+```
+nav#site-navigation .inside-navigation{display:flex;align-items:center;flex-wrap:nowrap}
+nav#site-navigation .menu-toggle, nav#site-navigation .wp-block-navigation__responsive-container-open{display:inline-flex}
+nav#site-navigation .inside-navigation .menu-toggle{margin-left:auto}
+nav#site-navigation.toggled .inside-navigation{flex-wrap:wrap}          /* menu opens full width under the bar */
+nav#site-navigation.toggled .inside-navigation>#primary-menu, …>.main-nav, …>ul.menu{flex:1 1 100%;order:99}
+```
+
+Result: language button on the left, Menu button on the right, **one row** — before and after the button
+is injected, so the bar keeps its height and `div#page` no longer moves. Desktop (1366 px) is untouched
+(the mobile media query does not apply). `catx-lang-btn.js` (shared) was **not** edited — this is
+CSS-only.
+
+| | Before | After (expected; confirm with Lighthouse, ≥4 mobile runs) |
+|-|--------|----------------------------------------------------------|
+| NSW state CLS (`body.archive > div#page`) | 0.368 | **< 0.1** |
+| Menu bar, first paint vs after | 62 px → 106 px | 62 px → 62 px |
+| `div#page` top | 125 px → 169 px | unchanged |
+
+Also check VIC state, one area page, the home page and one place page (no new shift), and confirm the
+menu opens/closes on mobile and the language list opens on mobile and desktop.
+
+**Known ad-caused shift (documented only, not changed):** on the home page and place pages Google Auto
+ads occasionally inject a large ad (~412 px tall) **inside the menu bar**, which can cause 0.4+ shifts.
+That is an ad, so it is deliberately not touched.
+
+## Files changed (2026-12-10)
+
+- `public_html/wp-content/mu-plugins/zz-catx-antispam.php` — **shared** (lazy `window.__awTsLoad`, Send-wait, `aw_ts_lazy` fallback at both gates)
+- `public_html/wp-content/mu-plugins/zz-feedback.php` — load on dialog open, wait on Send, no-dead-end store
+- `public_html/wp-content/mu-plugins/zz-catx-phone.php` — load when the Add panel opens, wait on Send, no-dead-end store
+- `public_html/wp-content/mu-plugins/zz-report-problem.php` — **shared** (reuse the shared loader; box min-height)
+- `public_html/wp-content/plugins/listing-claim/listing-claim.php` — **shared** (load when the claim panel opens, wait on Send, no-dead-end store)
+- `public_html/wp-content/mu-plugins/zz-aw-cls.php` — mobile flex-row menu fix (Job 2)
+- No new table, option or transient (the shared gate uses the existing `catx_as_hit` counter).
+
+## Undo (2026-12-10)
+
+- `zz-aw-cls.php`: delete the file (the footer JS copies still apply the identical rules; only the shift
+  returns).
+- All other files: restore from git —
+  `git checkout -- public_html/wp-content/mu-plugins/zz-catx-antispam.php public_html/wp-content/mu-plugins/zz-feedback.php public_html/wp-content/mu-plugins/zz-catx-phone.php public_html/wp-content/mu-plugins/zz-report-problem.php public_html/wp-content/plugins/listing-claim/listing-claim.php`
+  Reverting restores the old eager Turnstile load; **no server-side protection is changed either way**
+  (the `aw_ts_lazy` fallback is additive and rate-limited).
+

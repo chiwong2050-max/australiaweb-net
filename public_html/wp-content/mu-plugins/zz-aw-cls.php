@@ -19,6 +19,14 @@
    zz-catx-menu-label.php and catx-lang-btn.js. The only additions are the mobile min-heights that
    reserve the header/menu-bar space.
 
+   2026-12-10 (state-page CLS): min-height:48px alone was not enough - it is ONE row, so when
+   catx-lang-btn.js inserted #catx-lang-btn the block-level .menu-toggle still wrapped onto a SECOND
+   row and the bar grew 62 -> 106px (div#page 125 -> 169, CLS 0.368). The mobile media query now also
+   makes nav#site-navigation .inside-navigation a flex row (nowrap, align-items:center), sets the
+   toggle to inline-flex and pushes it right (margin-left:auto), so the language button (left) and the
+   Menu button (right) stay on one row from the first paint. When the menu is open (nav.toggled) the
+   row wraps so the menu list keeps its own full-width row. Desktop is unaffected.
+
    Undo: delete this file. The footer copy in zz-catx-menu-label.php and the js copy in
    catx-lang-btn.js still apply the identical rules, so the site looks the same if this file is
    removed (only the shift comes back). */
@@ -37,6 +45,20 @@ add_action('wp_head', function () {
       . '.main-navigation .menu-toggle{width:auto!important;max-width:max-content;margin-left:auto}'
       . '#catx-lang-btn{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:44px;min-width:44px;padding:0 12px;margin:0 6px;border:1.5px solid currentColor;border-radius:999px;font:600 14px/1 system-ui,sans-serif;white-space:nowrap;background:transparent}'
       . '#catx-lang-btn:focus-visible{outline:3px solid #2563eb;outline-offset:2px}'
-      . '@media(max-width:768px){.inside-header,.main-navigation,.main-navigation .inside-navigation{min-height:48px}}'
+      . '@media(max-width:768px){'
+      .   '.inside-header,.main-navigation,.main-navigation .inside-navigation{min-height:48px}'
+      /* 2026-12-10 (state-page CLS): catx-lang-btn.js inserts #catx-lang-btn immediately BEFORE the
+         .menu-toggle. The toggle was display:block, so it wrapped onto a second row: the green bar grew
+         from 62px to 106px and div#page moved down 44px (125 -> 169), which is the CLS Lighthouse names
+         on body.archive > div#page. A flex row with the toggle inline-flex keeps the language button
+         (left) and the Menu button (right, margin-left:auto) on ONE row, before and after the button is
+         injected, so the bar never grows. Mobile only - desktop is untouched. */
+      .   'nav#site-navigation .inside-navigation{display:flex;align-items:center;flex-wrap:nowrap}'
+      .   'nav#site-navigation .menu-toggle,nav#site-navigation .wp-block-navigation__responsive-container-open{display:inline-flex}'
+      .   'nav#site-navigation .inside-navigation .menu-toggle{margin-left:auto}'
+      /* when the menu is open, wrap so the menu list still gets its own full-width row under the bar */
+      .   'nav#site-navigation.toggled .inside-navigation{flex-wrap:wrap}'
+      .   'nav#site-navigation.toggled .inside-navigation>#primary-menu,nav#site-navigation.toggled .inside-navigation>.main-nav,nav#site-navigation.toggled .inside-navigation>ul.menu{flex:1 1 100%;order:99}'
+      . '}'
       . '</style>' . "\n";
 }, 99);

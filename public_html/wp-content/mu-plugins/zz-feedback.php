@@ -39,9 +39,9 @@ function fb_t($k,$l=null){
    'es'=>['Feedback'=>'Comentarios','Report a problem or suggestion'=>'Informar un problema o sugerencia','Type'=>'Tipo','Problem'=>'Problema','Suggestion'=>'Sugerencia','Wrong info'=>'Información incorrecta','Other'=>'Otro','Message'=>'Mensaje','Your email (optional, only if you want a reply)'=>'Tu correo (opcional, solo si quieres respuesta)','Send'=>'Enviar','Cancel'=>'Cancelar','Thank you! Your feedback was received.'=>'¡Gracias! Recibimos tus comentarios.','Sorry, please try again later.'=>'Lo sentimos, inténtalo más tarde.','Please write a message.'=>'Escribe un mensaje.','Please don\'t include private details like passwords or card numbers.'=>'No incluyas datos privados como contraseñas o números de tarjeta.'],
   ];
   static $X=[
-   'zh'=>['Thanks, we got your message'=>'谢谢，我们已收到您的消息','We\'ll reply to %s'=>'我们会回复到 %s','Close'=>'关闭','Sending…'=>'正在发送…','Sorry, it didn\'t send. Please check and try again — your message is still here.'=>'抱歉，发送失败。请检查后重试——您的内容仍保留在这里。'],
-   'es'=>['Thanks, we got your message'=>'Gracias, recibimos tu mensaje','We\'ll reply to %s'=>'Te responderemos a %s','Close'=>'Cerrar','Sending…'=>'Enviando…','Sorry, it didn\'t send. Please check and try again — your message is still here.'=>'Lo sentimos, no se envió. Revisa e inténtalo de nuevo: tu mensaje sigue aquí.'],
-   'ru'=>['Thanks, we got your message'=>'Спасибо, мы получили ваше сообщение','We\'ll reply to %s'=>'Мы ответим на %s','Close'=>'Закрыть','Sending…'=>'Отправка…','Sorry, it didn\'t send. Please check and try again — your message is still here.'=>'Не удалось отправить. Проверьте и попробуйте снова — ваш текст сохранён.'],
+   'zh'=>['Thanks, we got your message'=>'谢谢，我们已收到您的消息','We\'ll reply to %s'=>'我们会回复到 %s','Close'=>'关闭','Sending…'=>'正在发送…','Checking you\'re human, please wait…'=>'正在验证，请稍候…','Sorry, it didn\'t send. Please check and try again — your message is still here.'=>'抱歉，发送失败。请检查后重试——您的内容仍保留在这里。'],
+   'es'=>['Thanks, we got your message'=>'Gracias, recibimos tu mensaje','We\'ll reply to %s'=>'Te responderemos a %s','Close'=>'Cerrar','Sending…'=>'Enviando…','Checking you\'re human, please wait…'=>'Verificando que eres humano, espera un momento…','Sorry, it didn\'t send. Please check and try again — your message is still here.'=>'Lo sentimos, no se envió. Revisa e inténtalo de nuevo: tu mensaje sigue aquí.'],
+   'ru'=>['Thanks, we got your message'=>'Спасибо, мы получили ваше сообщение','We\'ll reply to %s'=>'Мы ответим на %s','Close'=>'Закрыть','Sending…'=>'Отправка…','Checking you\'re human, please wait…'=>'Проверяем, что вы человек, подождите…','Sorry, it didn\'t send. Please check and try again — your message is still here.'=>'Не удалось отправить. Проверьте и попробуйте снова — ваш текст сохранён.'],
   ];
   if (isset($X[$l][$k])) return $X[$l][$k];
   return $S[$l][$k] ?? $k;
@@ -110,7 +110,7 @@ add_action('wp_footer', function(){
 </style>
 <div id="fb-foot"><a role="button" tabindex="0" data-fb-open><?php echo esc_html($T('Report a problem or suggestion')); ?></a></div>
 <button id="fb-btn" type="button" data-fb-open aria-haspopup="dialog">💬 <?php echo esc_html($T('Feedback')); ?></button>
-<dialog id="fb-dlg" aria-labelledby="fb-h"><form id="fb-form" novalidate>
+<dialog id="fb-dlg" aria-labelledby="fb-h"><form id="fb-form" data-no-ts="1" novalidate>
 <h2 id="fb-h"><?php echo esc_html($T('Report a problem or suggestion')); ?></h2>
 <label><?php echo esc_html($T('Type')); ?><select name="type"><?php foreach($types as $k=>$v) echo '<option value="'.esc_attr($k).'">'.esc_html($T($v)).'</option>'; ?></select></label>
 <label><?php echo esc_html($T('Message')); ?><textarea name="message" maxlength="3000" required></textarea></label>
@@ -118,15 +118,18 @@ add_action('wp_footer', function(){
 <label><?php echo esc_html($T('Your email (optional, only if you want a reply)')); ?><input type="email" name="email" maxlength="190" autocomplete="email"></label>
 <div class="fb-hp" aria-hidden="true"><label>Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
 <input type="hidden" name="url"><input type="hidden" name="lang" value="<?php echo esc_attr(fb_lang()); ?>">
-<?php if ($ts): ?><div class="cf-turnstile" data-sitekey="<?php echo esc_attr($ts[0]); ?>" data-size="flexible"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><?php endif; ?>
+<?php if ($ts): ?><div class="cf-turnstile" data-sitekey="<?php echo esc_attr($ts[0]); ?>" data-size="flexible" style="min-height:65px"></div><?php endif; ?>
 <div id="fb-msg" role="status" aria-live="polite"></div>
 <div class="fb-row"><button type="button" class="fb-cancel"><?php echo esc_html($T('Cancel')); ?></button><button type="submit" class="fb-send"><?php echo esc_html($T('Send')); ?></button></div>
 </form><div id="fb-done" hidden role="status" aria-live="polite"><div class="fb-ok"></div><div class="fb-to"></div><button type="button" class="fb-close"><?php echo esc_html($T('Close')); ?></button></div></dialog>
 <script>
 (function(){var d=document.getElementById('fb-dlg'),f=document.getElementById('fb-form'),m=document.getElementById('fb-msg'),t0=0;
 var api=<?php echo wp_json_encode(esc_url_raw(rest_url('fb/v1/submit'))); ?>,nonce=<?php echo wp_json_encode(is_user_logged_in()?wp_create_nonce('wp_rest'):''); ?>;
-var L=<?php echo wp_json_encode(['done'=>$T('Thanks, we got your message'),'to'=>$T('We\'ll reply to %s'),'sending'=>$T('Sending…'),'send'=>$T('Send'),'fail'=>$T('Sorry, it didn\'t send. Please check and try again — your message is still here.'),'ok'=>$T('Thank you! Your feedback was received.'),'err'=>$T('Sorry, please try again later.'),'empty'=>$T('Please write a message.')]); ?>;
+var L=<?php echo wp_json_encode(['done'=>$T('Thanks, we got your message'),'to'=>$T('We\'ll reply to %s'),'sending'=>$T('Sending…'),'wait'=>$T('Checking you\'re human, please wait…'),'send'=>$T('Send'),'fail'=>$T('Sorry, it didn\'t send. Please check and try again — your message is still here.'),'ok'=>$T('Thank you! Your feedback was received.'),'err'=>$T('Sorry, please try again later.'),'empty'=>$T('Please write a message.')]); ?>;
 var D=document.getElementById('fb-done'),sb=f.querySelector('.fb-send'),tm=0;
+var SK=<?php echo wp_json_encode($ts?$ts[0]:''); ?>,tb=document.querySelector('#fb-form .cf-turnstile'),wid=null,tok='',tsfail=0,WAIT=15000;
+function tsrender(){if(!SK||!tb||wid!==null)return;if(!(window.turnstile&&window.turnstile.render)){tsfail=1;return}try{wid=turnstile.render(tb,{sitekey:SK,size:'flexible',callback:function(t){tok=t;},'expired-callback':function(){tok='';try{turnstile.reset(wid)}catch(e){}},'error-callback':function(){tok='';}})}catch(e){tsfail=1}}
+function tsload(){if(!SK||wid!==null)return;if(window.turnstile&&window.turnstile.render){tsrender();return}if(window.__awTsLoad){window.__awTsLoad(function(){tsrender();if(wid===null)tsfail=1});return}if(window.__fbTsBusy)return;window.__fbTsBusy=1;window.__fbTsOn=function(){tsrender();if(wid===null)tsfail=1};var s=document.createElement('script');s.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=__fbTsOn';s.async=true;s.onerror=function(){tsfail=1;window.__fbTsOn()};document.head.appendChild(s);setTimeout(function(){if(wid===null)tsfail=1},WAIT)}
 function fbL(){var c=document.cookie,m,h=(document.documentElement.getAttribute('lang')||'').trim(),v='';
 if(h&&!/^en(\b|-|$)/i.test(h))return h;
 if((m=c.match(/(?:^|;\s*)catx_lang=([A-Za-z_-]+)/))&&m[1]!=='en')return m[1];
@@ -135,18 +138,21 @@ if((m=c.match(/(?:^|;\s*)asl=([A-Za-z_-]+)/))&&m[1]!=='en')return m[1];
 try{v=localStorage.getItem('catx_vl_lang')||'';}catch(e){}if(v&&!/^en/i.test(v))return v;
 return h||'en';}
 function fbSetL(){try{f.elements['lang'].value=fbL();}catch(e){}}
-function open(){clearTimeout(tm);fbSetL();m.textContent='';m.className='';D.hidden=true;f.hidden=false;f.url.value=location.href;t0=Date.now();if(d.showModal)d.showModal();else d.setAttribute('open','');}
+function open(){clearTimeout(tm);fbSetL();m.textContent='';m.className='';D.hidden=true;f.hidden=false;f.url.value=location.href;t0=Date.now();if(d.showModal)d.showModal();else d.setAttribute('open','');tsload();}
 function shut(){clearTimeout(tm);if(d.close)d.close();else d.removeAttribute('open');D.hidden=true;f.hidden=false;}
 document.querySelectorAll('[data-fb-open]').forEach(function(b){b.addEventListener('click',open);b.addEventListener('keydown',function(e){if(e.key==='Enter')open();});});
 f.querySelector('.fb-cancel').onclick=shut;D.querySelector('.fb-close').onclick=shut;
 function err(t){m.className='fb-err';m.textContent=t||L.fail;}
-f.onsubmit=function(e){e.preventDefault();fbSetL();m.className='';m.textContent='';if(!f.message.value.trim()){err(L.empty);f.message.focus();return;}
-var fd=new FormData(f);fd.append('elapsed',Date.now()-t0);var h={};if(nonce)h['X-WP-Nonce']=nonce;var em=(f.email.value||'').trim();
+function dosend(em){var fd=new FormData(f);fd.append('elapsed',Date.now()-t0);if(!tok&&SK)fd.append('aw_ts_lazy','1');var h={};if(nonce)h['X-WP-Nonce']=nonce;
 sb.disabled=true;sb.textContent=L.sending;
 fetch(api,{method:'POST',body:fd,headers:h,credentials:'same-origin'}).then(function(r){return r.json().catch(function(){return {};}).then(function(j){return [r.ok&&j&&j.ok,j];});}).then(function(x){
  if(x[0]){f.reset();f.hidden=true;D.querySelector('.fb-ok').textContent='✅ '+L.done;D.querySelector('.fb-to').textContent=em?L.to.replace('%s',em):'';D.hidden=false;D.querySelector('.fb-close').focus();tm=setTimeout(shut,5000);}
  else{err(x[1]&&(x[1].code==='fb_empty'||x[1].code==='fb_closed')?x[1].message:L.fail);}
-}).catch(function(){err(L.fail);}).finally(function(){sb.disabled=false;sb.textContent=L.send;if(window.turnstile)try{turnstile.reset();}catch(e){}});};
+}).catch(function(){err(L.fail);}).finally(function(){sb.disabled=false;sb.textContent=L.send;tok='';if(window.turnstile&&wid!==null)try{turnstile.reset(wid);}catch(e){}});}
+f.onsubmit=function(e){e.preventDefault();fbSetL();m.className='';m.textContent='';if(!f.message.value.trim()){err(L.empty);f.message.focus();return;}
+var em=(f.email.value||'').trim();tsload();
+if(SK&&!tok&&!tsfail){sb.disabled=true;sb.textContent=L.wait;m.textContent=L.wait;var t0w=Date.now();var iv=setInterval(function(){if(tok||tsfail||Date.now()-t0w>WAIT){clearInterval(iv);m.textContent='';sb.disabled=false;sb.textContent=L.send;dosend(em);}},250);return;}
+dosend(em);};
 })();
 </script>
 <?php
@@ -171,9 +177,14 @@ add_action('rest_api_init', function(){
       $n=(int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM ".fb_table()." WHERE ip_hash=%s AND created>%s",$ip,gmdate('Y-m-d H:i:s',time()-3600)));
       if ($n>=5) return new WP_Error('fb_rate',fb_t('Sorry, please try again later.',$lt),['status'=>429]);
       if (($ts=fb_ts_keys())){
-        $v=wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify',['timeout'=>8,'body'=>['secret'=>$ts[1],'response'=>(string)$r['cf-turnstile-response']]]);
-        $j=json_decode(wp_remote_retrieve_body($v),true);
-        if (empty($j['success'])) return new WP_Error('fb_ts',fb_t('Sorry, please try again later.',$lt),['status'=>400]);
+        $tok=sanitize_text_field(wp_unslash((string)($r['cf-turnstile-response']??'')));
+        // 2026-12-10: Turnstile loads only when the dialog opens; if the script could not load in this browser the
+        // message is still stored (pending review) rather than dead-ended. Same rule as Report-a-problem.
+        if (!($tok==='' && !empty($r['aw_ts_lazy']))){
+          $v=wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify',['timeout'=>8,'body'=>['secret'=>$ts[1],'response'=>$tok]]);
+          $j=json_decode(wp_remote_retrieve_body($v),true);
+          if (empty($j['success'])) return new WP_Error('fb_ts',fb_t('Sorry, please try again later.',$lt),['status'=>400]);
+        }
       }
     }
     $wpdb->insert(fb_table(),['blog_id'=>get_current_blog_id(),'created'=>gmdate('Y-m-d H:i:s'),'type'=>$type,'message'=>$msg,'email'=>$email,'url'=>$url,'lang'=>$l,'ip_hash'=>$ip,'status'=>'new']);

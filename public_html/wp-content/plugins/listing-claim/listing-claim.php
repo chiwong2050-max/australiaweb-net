@@ -166,8 +166,24 @@ function lcv_guard_fields() {
 	$t = time(); $sig = substr( hash_hmac( 'sha256', (string) $t, wp_salt( 'nonce' ) ), 0, 20 );
 	$h = '<p style="position:absolute;left:-9999px" aria-hidden="true"><label>Leave empty<input type="text" name="lcv_hp" tabindex="-1" autocomplete="off"></label></p><input type="hidden" name="lcv_t" value="' . $t . '.' . $sig . '">';
 	$k = lcv_ts_keys();
-	if ( $k ) { $h .= '<div class="cf-turnstile" data-sitekey="' . esc_attr( $k[0] ) . '"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'; }
+	if ( $k ) { $h .= '<div class="cf-turnstile" data-sitekey="' . esc_attr( $k[0] ) . '" style="min-height:65px"></div>'; }
 	return $h;
+}
+/* 2026-12-10: the Cloudflare api.js is no longer printed with the form; it is fetched the first time the claim panel is
+   opened (or a field is touched), and Send waits for the token instead of dead-ending. Uses the shared loader when present. */
+function lcv_ts_js() {
+	static $done = 0; if ( $done++ ) { return ''; }
+	$k = lcv_ts_keys(); if ( ! $k ) { return ''; }
+	$js = 'var SK=' . wp_json_encode( $k[0] ) . ',WAIT=15000;'
+		. 'function load(done){if(window.turnstile&&window.turnstile.render){done();return}if(window.__awTsLoad){window.__awTsLoad(done);return}var q=window.__lcvQ=window.__lcvQ||[];q.push(done);if(window.__lcvBusy)return;window.__lcvBusy=1;window.__lcvOn=function(){var a=window.__lcvQ||[];window.__lcvQ=[];for(var i=0;i<a.length;i++)try{a[i]()}catch(e){}};'
+		. 'var s=document.createElement("script");s.src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=__lcvOn";s.async=true;s.onerror=function(){window.__lcvOn()};document.head.appendChild(s);setTimeout(function(){if(!(window.turnstile&&window.turnstile.render))window.__lcvOn()},WAIT)}'
+		. 'document.querySelectorAll("details.lcv-claim").forEach(function(det){var f=det.querySelector("form"),bx=det.querySelector(".cf-turnstile");if(!f||!bx)return;var wid=null,tok="",tsfail=0;'
+		. 'function render(){if(wid!==null)return;if(!(window.turnstile&&window.turnstile.render)){tsfail=1;return}try{wid=turnstile.render(bx,{sitekey:SK,callback:function(t){tok=t},"expired-callback":function(){tok=""}})}catch(e){tsfail=1}}'
+		. 'function warm(){load(function(){render();if(wid===null)tsfail=1})}'
+		. 'det.addEventListener("toggle",function(){if(det.open)warm()});f.addEventListener("focusin",warm,{passive:true});f.addEventListener("pointerdown",warm,{passive:true});'
+		. 'f.addEventListener("submit",function(e){if(tok)return;e.preventDefault();var b=f.querySelector("button[type=submit]");if(b)b.disabled=true;warm();var t0=Date.now();'
+		. 'var iv=setInterval(function(){if(tok||tsfail||Date.now()-t0>WAIT){clearInterval(iv);if(b)b.disabled=false;if(!tok&&!f.querySelector("input[name=aw_ts_lazy]")){var i=document.createElement("input");i.type="hidden";i.name="aw_ts_lazy";i.value="1";f.appendChild(i)}f.submit()}},250)});});';
+	return '<script>(function(){' . $js . '})();</script>';
 }
 function lcv_guard_ok() {
 	if ( ! empty( $_POST['lcv_hp'] ) ) { return false; }
@@ -177,7 +193,13 @@ function lcv_guard_ok() {
 	$min = (int) apply_filters( 'lcv_min_seconds', 4 );
 	if ( $age < $min || $age > 2 * DAY_IN_SECONDS ) { return false; }
 	$k = lcv_ts_keys(); if ( ! $k ) { return true; }
-	$tok = sanitize_text_field( wp_unslash( $_POST['cf-turnstile-response'] ?? '' ) ); if ( ! $tok ) { return false; }
+	$tok = sanitize_text_field( wp_unslash( $_POST['cf-turnstile-response'] ?? '' ) );
+	if ( ! $tok ) {
+		// 2026-12-10: Turnstile now loads only when the claim panel is opened. If the script could not load in this
+		// browser, let the claim start (the emailed 6-digit code is the real gate) instead of dead-ending the visitor.
+		if ( ! empty( $_POST['aw_ts_lazy'] ) ) { return true; }
+		return false;
+	}
 	$r = wp_remote_post( 'https://challenges.cloudflare.com/turnstile/v0/siteverify', array( 'timeout' => 10, 'body' => array( 'secret' => $k[1], 'response' => $tok, 'remoteip' => lcv_ip() ) ) );
 	if ( is_wp_error( $r ) ) { return false; }
 	$b = json_decode( wp_remote_retrieve_body( $r ), true ); return ! empty( $b['success'] );
@@ -197,7 +219,7 @@ function lcv_block( $id ) {
 	ob_start(); ?>
 	<details class="lcv-claim" id="claim" style="margin:1.5em 0">
 		<summary style="display:inline-block;cursor:pointer;padding:.6em 1.1em;border-radius:6px;background:#0b6e4f;color:#fff;font-weight:600"><?php esc_html_e( 'Is this your business or organisation? Claim this listing (free)', 'lcv' ); ?></summary>
-		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="max-width:560px;margin-top:1em">
+		<form method="post" data-no-ts="1" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="max-width:560px;margin-top:1em">
 			<p><?php esc_html_e( 'Claiming is free. We check that you represent this business: usually by emailing a 6-digit code to an address at the business\'s own website, or by a small code you add to your website. We never ask for ID.', 'lcv' ); ?></p>
 			<input type="hidden" name="action" value="lcv_start"><input type="hidden" name="listing_id" value="<?php echo (int) $id; ?>">
 			<p><label><?php esc_html_e( 'Your name', 'lcv' ); ?> *<br><input type="text" name="name" required maxlength="190" style="width:100%"></label></p>
@@ -209,7 +231,8 @@ function lcv_block( $id ) {
 			<p><button type="submit"><?php esc_html_e( 'Continue', 'lcv' ); ?></button></p>
 		</form>
 	</details>
-	<?php return ob_get_clean();
+	<?php echo lcv_ts_js(); // phpcs:ignore -- loads Turnstile only when the panel is opened
+	return ob_get_clean();
 }
 /* Render once per listing: the_content (theme templates) or get_footer (Directorist template mode). Not used on localaus (localaus-claim calls lcv_block). */
 function lcv_render_once( $id ) { static $done = array(); if ( isset( $done[ $id ] ) ) { return ''; } $done[ $id ] = 1; return lcv_block( $id ); }

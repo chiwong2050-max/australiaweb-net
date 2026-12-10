@@ -72,7 +72,20 @@ function catx_ts_verify($t,$ip=''){ if (function_exists('aw_app_tester_request')
 function catx_ts_msg(){return 'Please complete the security check (the Cloudflare box) and try again.';}
 function catx_ts_tag(){static $done=0;if($done++)return '';return "\n<script>/*catx-ts*/".<<<'CATXJS'
 (function(){if(window.__catxTs)return;window.__catxTs=1;
-var K='0x4AAAAAAFt4OtaypCFqy32V',ready=0,loading=0,q=[],W=[],last=null;
+/* 2026-12-10: load Cloudflare Turnstile only when a form needs it. NO api.js is fetched on page
+   load any more; the shared loader window.__awTsLoad is reused by zz-feedback, zz-catx-phone,
+   listing-claim and zz-report-problem so the script is fetched at most ONCE per page. Server-side
+   checks (siteverify, secrets, protected routes, reject/pending rules) are UNCHANGED. A send pressed
+   before the widget is ready waits (up to 15s) instead of being rejected, and nothing typed is lost. */
+var K='0x4AAAAAAFt4OtaypCFqy32V',W=[],last=null,WAIT=15000;
+window.__awTsLoad=window.__awTsLoad||function(cb){
+ var Q=window.__awTsQ=window.__awTsQ||[];function fire(){var q=window.__awTsQ||[];window.__awTsQ=[];for(var i=0;i<q.length;i++){try{q[i]()}catch(e){}}}
+ if(window.turnstile&&window.turnstile.render){if(cb)try{cb()}catch(e){}return}
+ if(window.__awTsFail){if(cb)try{cb()}catch(e){}return}
+ if(typeof cb==='function')Q.push(cb);
+ if(window.__awTsBusy)return;window.__awTsBusy=1;window.__awTsOn=fire;
+ var s=document.createElement('script');s.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=__awTsOn';s.async=true;s.onerror=function(){window.__awTsFail=1;fire()};
+ document.head.appendChild(s);setTimeout(function(){if(!(window.turnstile&&window.turnstile.render)){window.__awTsFail=1;fire()}},WAIT);};
 var PROT=/\/wp-json\/(fb\/v1\/submit|dg\/v1\/join)|rest_route=%?2?F?\/?(fb\/v1\/submit|dg\/v1\/join)|\/api\/x\.php\?r=(suggest|register|feedback)(&|$)/;
 function want(f){if(f.__ts||f.hasAttribute('data-no-ts')||f.getAttribute('role')==='search')return false;
  var m=(f.getAttribute('method')||'').toLowerCase(),a=f.getAttribute('action')||'',id=f.id||'';
@@ -80,19 +93,37 @@ function want(f){if(f.__ts||f.hasAttribute('data-no-ts')||f.getAttribute('role')
  if(/wp-login\.php/.test(a)&&!/action=register/.test(a))return false;
  var LP=/^\/(login|log-in|sign-in|signin)(\/|$)/i,ap='';try{ap=new URL(a||location.href,location.href).pathname}catch(e){}if(LP.test(ap))return false;
  if(m==='post'||m==='dialog'||/^(fb-form|dg-f|sugf|regf)$/.test(id))return true;return false}
-function add(f){if(!want(f))return;f.__ts=1;var d=document.createElement('div');d.className='catx-ts';d.style.cssText='margin:8px 0;min-height:65px';
+function box(f){var d=f.querySelector('.catx-ts');if(d)return d;d=document.createElement('div');d.className='catx-ts';d.style.cssText='margin:8px 0;min-height:65px';
  var b=f.querySelector('button[type=submit],input[type=submit],button:not([type])'),p=b;while(p&&p.parentNode!==f)p=p.parentNode;
- if(p)f.insertBefore(d,p);else f.appendChild(d);q.push(d);load();go()}
-function load(){if(ready||loading)return;loading=1;window.__catxTsLoad=function(){ready=1;go()};var s=document.createElement('script');
- s.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=__catxTsLoad';s.async=true;document.head.appendChild(s)}
-function go(){if(!ready)return;while(q.length){var d=q.shift();if(!document.contains(d))continue;(function(d){try{var o={id:null};
- o.id=turnstile.render(d,{sitekey:K,callback:function(){last=o},'expired-callback':function(){try{turnstile.reset(o.id)}catch(e){}}});W.push(o)}catch(e){}})(d)}}
+ if(p)f.insertBefore(d,p);else f.appendChild(d);return d}
+function tsgo(f){if(!(window.turnstile&&window.turnstile.render))return;var d=f.querySelector('.catx-ts');if(!d||d.__tsDone)return;d.__tsDone=1;
+ try{var o={id:null};o.id=turnstile.render(d,{sitekey:K,callback:function(){last=o},'expired-callback':function(){try{turnstile.reset(o.id)}catch(e){}}});W.push(o)}catch(e){}}
+function warm(f){box(f);window.__awTsLoad(function(){tsgo(f)})}
 function tok(){var c=[];if(last)c.push(last);for(var i=W.length-1;i>=0;i--)c.push(W[i]);
  for(var j=0;j<c.length;j++){try{var t=turnstile.getResponse(c[j].id);if(t)return{t:t,id:c[j].id}}catch(e){}}return null}
+function add(f){if(!want(f))return;f.__ts=1;box(f);['focusin','pointerdown','click','keydown','touchstart'].forEach(function(ev){f.addEventListener(ev,function(){warm(f)},{passive:true})})}
+function lazy(f){if(f&&!f.querySelector('input[name=aw_ts_lazy]')){var i=document.createElement('input');i.type='hidden';i.name='aw_ts_lazy';i.value='1';f.appendChild(i)}}
+/* native (non-fetch) forms: if Send is pressed before the token is ready, wait for it instead of rejecting */
+document.addEventListener('submit',function(e){var f=e.target;if(!f||f.tagName!=='FORM'||!f.__ts)return;
+ if(f.__tsGo||f.__tsWait||f.hasAttribute('data-awts-fetch')||tok())return;
+ if(window.__awTsFail){lazy(f);return} /* Turnstile could not load here: send anyway so the server saves it for review (never a dead end) */
+ e.preventDefault();e.stopPropagation();f.__tsWait=1;
+ var b=f.querySelector('button[type=submit],input[type=submit],button:not([type])');
+ var m=document.createElement('p');m.className='catx-ts-wait';m.setAttribute('role','status');m.style.cssText='margin:6px 0;font:13px/1.4 system-ui,sans-serif;color:#555';m.textContent="Checking you're human, please wait…";
+ if(b&&b.parentNode)b.parentNode.insertBefore(m,b.nextSibling);else f.appendChild(m);
+ if(b)b.disabled=true;warm(f);var t0=Date.now();
+ var iv=setInterval(function(){var t=tok();if(t||Date.now()-t0>WAIT){clearInterval(iv);f.__tsWait=0;
+  if(b)b.disabled=false;if(m.parentNode)m.parentNode.removeChild(m);if(!t)lazy(f);f.__tsGo=1;if(f.requestSubmit)f.requestSubmit();else f.submit()}},250);},true);
 function scan(r){if(!r||!r.querySelectorAll)return;if(r.tagName==='FORM')add(r);r.querySelectorAll('form').forEach(add)}
+function hdr(o,t){o=Object.assign({},o||{});var h=new Headers(o.headers||{});h.set('X-CATX-TS',t);o.headers=h;return o}
+function selfTok(o){try{var b=o&&o.body;if(!b||typeof FormData==='undefined'||!(b instanceof FormData))return false;var v=b.get('cf-turnstile-response');if(v&&(''+v).length>=8)return true;return !!b.get('aw_ts_lazy')}catch(e){return false}}
 var of=window.fetch;if(of)window.fetch=function(u,o){try{var url=typeof u==='string'?u:(u&&u.url)||'',m=((o&&o.method)||(u&&u.method)||'GET').toUpperCase();
- if(m==='POST'&&PROT.test(url)&&window.turnstile){var t=tok();if(t){o=Object.assign({},o||{});var h=new Headers(o.headers||{});h.set('X-CATX-TS',t.t);o.headers=h;
-  var pr=of.call(this,u,o);pr.then(function(){},function(){}).then(function(){try{turnstile.reset(t.id)}catch(e){}});return pr}}}catch(e){}return of.apply(this,arguments)};
+ if(m==='POST'&&PROT.test(url)){if(selfTok(o))return of.apply(this,arguments);var self=this,t=tok(),pr;
+  if(t){pr=of.call(self,u,hdr(o,t));pr.then(function(){},function(){}).then(function(){try{turnstile.reset(t.id)}catch(e){}});return pr}
+  document.querySelectorAll('form').forEach(function(f){if(want(f))warm(f)});
+  return new Promise(function(res){var s0=self,t0=Date.now();var iv=setInterval(function(){var t2=tok();
+   if(t2){clearInterval(iv);var p2=of.call(s0,u,hdr(o,t2));p2.then(function(){},function(){}).then(function(){try{turnstile.reset(t2.id)}catch(e){}});res(p2)}
+   else if(Date.now()-t0>WAIT){clearInterval(iv);res(of.call(s0,u,o))}},250)})}}catch(e){}return of.apply(this,arguments)};
 function start(){scan(document);if(window.MutationObserver)new MutationObserver(function(ms){ms.forEach(function(m){m.addedNodes.forEach(function(n){if(n.nodeType===1)scan(n)})})}).observe(document.documentElement,{childList:true,subtree:true})}
 document.addEventListener('wpcf7submit',function(e){try{e.target.querySelectorAll('.catx-ts').forEach(function(d){turnstile.reset(d)})}catch(x){}},false);
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})();
@@ -116,6 +147,10 @@ add_action('init',function(){
  if(strpos($uri,'/wp-admin/')!==false&&$sn!=='admin-post.php')return;
  if(preg_match('#^/(login|log-in|sign-in|signin)(/|$)#i',(string)parse_url($uri,PHP_URL_PATH)))return; /* member login pages: not in scope */
  if(catx_ts_verify($_POST['cf-turnstile-response']??($_SERVER['HTTP_X_CATX_TS']??'')))return;
+ /* 2026-12-10: Turnstile is now loaded only when a form needs it. If the script could not load in this browser
+    (blocked / offline) the visitor is not dead-ended: allow a couple per IP per hour, exactly like Report-a-problem.
+    Honeypots, browser fill-time, disposable-email and rate limits above still apply. */
+ if(!empty($_POST['aw_ts_lazy'])&&catx_as_hit('tslazy',2,HOUR_IN_SECONDS)){catx_ts_log('lazy fallback (script blocked), allowed');return;}
  status_header(403);nocache_headers();header('Content-Type: text/html; charset=utf-8');
  echo '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security check</title><p style="font:16px sans-serif;max-width:32em;margin:3em auto">'.esc_html(catx_ts_msg()).' <a href="javascript:history.back()">Go back</a></p>';exit;
 },0);
@@ -125,4 +160,6 @@ add_filter('rest_pre_dispatch',function($res,$srv,$req){
  if(!preg_match('#^/(fb/v1/submit|dg/v1/join|abq/v1/(suggest|register|feedback)|contact-form-7/v1/contact-forms/\d+/feedback)$#',$req->get_route()))return $res;
  $ip=preg_replace('/[^0-9a-fA-F:.]/','',(string)$req->get_header('x_abq_ip'));
  if(catx_ts_verify((string)($req->get_header('x_catx_ts')?:$req->get_param('cf-turnstile-response')),$ip))return $res;
+ /* 2026-12-10: same no-dead-end rule as the native-form gate above (Turnstile script blocked / offline). */
+ if(!empty($req->get_param('aw_ts_lazy'))&&catx_as_hit('tslazy',2,HOUR_IN_SECONDS)){catx_ts_log('lazy fallback (script blocked), allowed');return $res;}
  return new WP_Error('catx_ts',catx_ts_msg(),['status'=>403]);},5,3);
