@@ -56,6 +56,9 @@ add_action('wp_head', function () {
       .   'nav#site-navigation .inside-navigation{display:flex;align-items:center;flex-wrap:nowrap}'
       .   'nav#site-navigation .menu-toggle,nav#site-navigation .wp-block-navigation__responsive-container-open{display:inline-flex}'
       .   'nav#site-navigation .inside-navigation .menu-toggle{margin-left:auto}'
+      /* 2026-12-10: the language button must stay white on the dark green mobile bar. The button JS copies the
+         Menu button's colour, but at DOMContentLoaded that colour can still be dark, so force white here. */
+      .   '#catx-lang-btn{color:#fff!important;border-color:#fff!important}'
       /* when the menu is open, wrap so the menu list still gets its own full-width row under the bar */
       .   'nav#site-navigation.toggled .inside-navigation{flex-wrap:wrap}'
       .   'nav#site-navigation.toggled .inside-navigation>#primary-menu,nav#site-navigation.toggled .inside-navigation>.main-nav,nav#site-navigation.toggled .inside-navigation>ul.menu{flex:1 1 100%;order:99}'

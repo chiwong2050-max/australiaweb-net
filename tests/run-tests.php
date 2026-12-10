@@ -1,0 +1,101 @@
+<?php
+/**
+ * tests/run-tests.php — small, dependency-free test runner for the 2026-12-10 fixes.
+ *
+ *   Run:  php tests/run-tests.php
+ *
+ * Everything here runs on a plain PHP CLI: no WordPress and no database needed. It does three things:
+ *   1. php -l on every file these fixes touch, so a broken edit is caught before it is pushed.
+ *   2. Loads the real tools/seo-title-audit.php helpers (through its AWSTA_LIB hook) and checks --type/--limit/--offset
+ *      parsing plus the title normalisation the audit relies on.
+ *   3. Static regression guards: the security fix (no unlimited aw_ts_lazy skip) and the other requested changes must
+ *      still be present in the source, so a later edit cannot silently undo them.
+ *
+ * Exit code 0 = every test passed, 1 = one or more failed.
+ */
+
+$ROOT = dirname( __DIR__ );
+$pass = 0;
+$fail = 0;
+$fails = array();
+
+function ok( $name ) { global $pass; $pass++; echo "  PASS  $name\n"; }
+function bad( $name, $why ) { global $fail, $fails; $fail++; $fails[] = $name . ' — ' . $why; echo "  FAIL  $name — $why\n"; }
+function check( $name, $cond, $why = '' ) { $cond ? ok( $name ) : bad( $name, $why ?: 'condition false' ); }
+function src( $root, $f ) { return (string) file_get_contents( $root . '/' . $f ); }
+
+$files = array(
+	'public_html/wp-content/mu-plugins/zz-aw-cls.php',
+	'public_html/wp-content/mu-plugins/zz-catx-phone.php',
+	'public_html/wp-content/mu-plugins/zz-feedback.php',
+	'public_html/wp-content/mu-plugins/catx-lang-btn.js',
+	'public_html/wp-content/plugins/listing-claim/listing-claim.php',
+	'tools/seo-title-audit.php',
+);
+
+echo "\n1) php -l\n";
+foreach ( $files as $f ) {
+	$p = $ROOT . '/' . $f;
+	if ( ! is_file( $p ) ) { bad( "lint $f", 'file missing' ); continue; }
+	if ( '.php' !== substr( $f, -4 ) ) { echo "  skip  lint $f (not PHP)\n"; continue; }
+	$out = array(); $rc = 0;
+	exec( escapeshellarg( PHP_BINARY ) . ' -l ' . escapeshellarg( $p ) . ' 2>&1', $out, $rc );
+	check( "lint $f", 0 === $rc, implode( ' ', $out ) );
+}
+
+echo "\n2) seo-title-audit helpers\n";
+define( 'ABSPATH', $ROOT );   // stop the script trying to load WordPress
+define( 'AWSTA_LIB', true );  // load the helpers only, do not run the audit
+function wp_strip_all_tags( $s ) { return strip_tags( (string) $s ); }
+$GLOBALS['argv'] = array( 'tools/seo-title-audit.php', '--type=place', '--limit=5000', '--offset=10000' );
+require $ROOT . '/tools/seo-title-audit.php';
+
+if ( ! function_exists( 'awsta_opt' ) ) {
+	bad( 'awsta_opt defined', 'function not defined (AWSTA_LIB hook missing?)' );
+} else {
+	check( 'awsta_opt --type',   'place'   === awsta_opt( 'type' ),   'got ' . var_export( awsta_opt( 'type' ), true ) );
+	check( 'awsta_opt --limit',  '5000'    === awsta_opt( 'limit' ),  'got ' . var_export( awsta_opt( 'limit' ), true ) );
+	check( 'awsta_opt --offset', '10000'   === awsta_opt( 'offset' ), 'got ' . var_export( awsta_opt( 'offset' ), true ) );
+	check( 'awsta_opt default',  'D'       === awsta_opt( 'missing', 'D' ), 'default not returned' );
+	$GLOBALS['argv'] = array( 'x', 'type=category' );
+	check( 'awsta_opt bare name=value', 'category' === awsta_opt( 'type' ), 'got ' . var_export( awsta_opt( 'type' ), true ) );
+}
+
+if ( function_exists( 'awsta_norm' ) ) {
+	check( 'awsta_norm strips brand', 'stuart highway' === awsta_norm( 'Stuart Highway – Australia Web' ), 'got ' . var_export( awsta_norm( 'Stuart Highway – Australia Web' ), true ) );
+	check( 'awsta_norm collapses spaces', 'a b' === awsta_norm( "  A \n B  " ), 'got ' . var_export( awsta_norm( "  A \n B  " ), true ) );
+	check( 'awsta_norm lowercases', 'great ocean road' === awsta_norm( 'Great Ocean Road' ), 'got ' . var_export( awsta_norm( 'Great Ocean Road' ), true ) );
+} else {
+	bad( 'awsta_norm defined', 'function not defined' );
+}
+
+echo "\n3) regression guards (the requested changes must stay in the source)\n";
+$lc = src( $ROOT, 'public_html/wp-content/plugins/listing-claim/listing-claim.php' );
+check( 'claim: unlimited aw_ts_lazy skip is gone', 0 === preg_match( '/aw_ts_lazy[\s\S]{0,60}return true/', $lc ), 'the unconditional skip came back' );
+check( 'claim: 3-per-IP-per-hour lazy fallback added', false !== strpos( $lc, "lcv_rl( 'lazy' . lcv_iph(), 3, HOUR_IN_SECONDS )" ), 'missing the 3/hour limit' );
+
+$ph = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-catx-phone.php' );
+check( 'phone: lazy path limited to 2/hour', false !== strpos( $ph, "catx_as_hit('cxp_lazy',2,HOUR_IN_SECONDS)" ), 'missing limit' );
+
+$fb = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-feedback.php' );
+check( 'feedback: lazy path limited to 2/hour', false !== strpos( $fb, "catx_as_hit('fb_lazy',2,HOUR_IN_SECONDS)" ), 'missing limit' );
+
+$cls = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-aw-cls.php' );
+check( 'cls: mobile language button forced white', false !== strpos( $cls, '#catx-lang-btn{color:#fff!important;border-color:#fff!important}' ), 'missing white force' );
+
+$js = src( $ROOT, 'public_html/wp-content/mu-plugins/catx-lang-btn.js' );
+check( 'js: language button re-copies menu colour after load', false !== strpos( $js, "addEventListener('load',paint)" ), 'missing after-load re-copy' );
+
+$au = src( $ROOT, 'tools/seo-title-audit.php' );
+check( 'audit: reads --offset', false !== strpos( $au, "awsta_opt( 'offset'" ), 'missing offset option' );
+check( 'audit: passes offset to the query', 1 === preg_match( '/[\'"]offset[\'"]\s*=>\s*\$offset/', $au ), 'offset not used in the query' );
+
+echo "\n" . str_repeat( '-', 60 ) . "\n";
+echo "PASS $pass  FAIL $fail\n";
+if ( $fail ) {
+	echo "\nFailed:\n";
+	foreach ( $fails as $f ) { echo "  - $f\n"; }
+	exit( 1 );
+}
+echo "All tests passed.\n";
+exit( 0 );

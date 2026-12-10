@@ -3,8 +3,7 @@
  * seo-title-audit.php — read-only SEO title/meta description auditor (2026-12-10).
  *
  * WHAT IT DOES
- *   Walks every published post of every public post type, and every term of every public taxonomy,
- *   and reports, per page type:
+ *   Walks published posts of every public post type, and every term of every public taxonomy, and reports, per page type:
  *     - how many have a missing title
  *     - how many have a missing meta description
  *     - duplicate titles (the same normalised title used by 2+ URLs)
@@ -12,52 +11,55 @@
  *   It prints a per-type breakdown plus a total, and a short sample of each problem so you can fix them.
  *   Nothing is written or changed — it only reads.
  *
- * HOW TITLES/DESCRIPTIONS ARE READ
- *   Rank Math stores an explicit per-item override in post meta `rank_math_title` / `rank_math_description`
- *   (terms use the same keys via term meta). Most pages have NO override and use Rank Math's template.
- *   So "missing" here means: no stored override AND no sensible fallback (post title / excerpt / term name).
- *   That is exactly the set of pages whose title/description is most at risk of being generic or duplicated.
+ * BATCHING (the big types do not fit in one run)
+ *   A full pass over ~630k places does not finish inside the host's 5-minute limit and times out. So the script works
+ *   one type at a time and in batches: pass --type plus --limit/--offset, run it as many times as you need, adding
+ *   --limit to --offset each time. Every run prints the next offset to use. With the default --limit=5000 a run reads
+ *   only 5000 rows, so it finishes well under 5 minutes.
  *
  * HOW TO RUN (pick one)
- *   1) WP-CLI:      wp eval-file tools/seo-title-audit.php
- *   2) Plain PHP:   php tools/seo-title-audit.php /path/to/public_html
- *                   (the path must be the folder that contains wp-load.php)
+ *   1) WP-CLI:      wp eval-file tools/seo-title-audit.php -- --type=place --limit=5000 --offset=0
+ *                   (everything after the "--" is handed to the script; without the "--" WP-CLI rejects the flags)
+ *   2) Plain PHP:   php tools/seo-title-audit.php /path/to/public_html --type=place --limit=5000 --offset=0
+ *                   (the folder must contain wp-load.php; it may be omitted to use the current folder)
  *
  * OPTIONS
- *   --type=<slug>   only audit this post type or taxonomy
- *   --limit=<n>     only check the first n items of each type (default 0 = all)
+ *   --type=<slug>   only audit this post type or taxonomy (recommended; big types need it together with --limit)
+ *   --limit=<n>     how many items to check per type this run (default 5000; 0 = all, which can time out on big types)
+ *   --offset=<n>    how many items to skip before the batch starts (default 0; add your --limit for the next batch)
  *   --show=<n>      how many examples to print per problem (default 5)
  *
  * Safe to delete at any time; it is not loaded by WordPress.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
-	$root = $argv[1] ?? getcwd();
+	$root = getcwd();
+	foreach ( (array) ( $GLOBALS['argv'] ?? array() ) as $i => $a ) {
+		if ( 0 === $i || '-' === substr( (string) $a, 0, 1 ) ) { continue; }
+		if ( is_dir( $a ) ) { $root = $a; break; }
+	}
 	$load = rtrim( $root, "/\\" ) . '/wp-load.php';
 	if ( ! is_readable( $load ) ) {
-		fwrite( STDERR, "Cannot find wp-load.php. Run with: php tools/seo-title-audit.php /path/to/public_html\n" );
+		fwrite( STDERR, "Cannot find wp-load.php. Run with: php tools/seo-title-audit.php /path/to/public_html --type=place --limit=5000 --offset=0\n" );
 		exit( 1 );
 	}
 	define( 'WP_USE_THEMES', false );
 	require $load;
 }
 
+/**
+ * Read a --name=value / name=value option from the command line. WP-CLI leaves everything after "--" in
+ * $GLOBALS['argv'] and the plain-PHP run puts it there too, so one scan covers both. The leading dashes are
+ * optional so "type=place" parses as well as "--type=place".
+ */
 function awsta_opt( $name, $default = '' ) {
 	foreach ( (array) ( $GLOBALS['argv'] ?? array() ) as $a ) {
-		if ( strpos( $a, '--' . $name . '=' ) === 0 ) {
-			return substr( $a, strlen( $name ) + 3 );
+		$a = ltrim( (string) $a, '-' );
+		if ( 0 === strpos( $a, $name . '=' ) ) {
+			return substr( $a, strlen( $name ) + 1 );
 		}
 	}
 	return $default;
-}
-
-$only  = trim( (string) awsta_opt( 'type', '' ) );
-$limit = (int) awsta_opt( 'limit', 0 );
-$show  = max( 1, (int) awsta_opt( 'show', 5 ) );
-
-if ( ! function_exists( 'get_post_meta' ) ) {
-	fwrite( STDERR, "WordPress is not loaded.\n" );
-	exit( 1 );
 }
 
 /**
@@ -103,6 +105,7 @@ function awsta_term_row( $t ) {
 function awsta_report( $label, $rows, $show ) {
 	$n = count( $rows );
 	if ( $n === 0 ) {
+		printf( "%-22s items=%-6d (nothing in this batch)\n", $label, 0 );
 		return array( 'label' => $label, 'n' => 0, 'miss_t' => 0, 'miss_d' => 0, 'dup_t' => 0, 'dup_d' => 0 );
 	}
 	$miss_t = $miss_d = 0;
@@ -164,10 +167,25 @@ function awsta_report( $label, $rows, $show ) {
 	return array( 'label' => $label, 'n' => $n, 'miss_t' => $miss_t, 'miss_d' => $miss_d, 'dup_t' => $dup_t, 'dup_d' => $dup_d );
 }
 
+/* test hook: tests/run-tests.php includes this file with AWSTA_LIB defined to load the helpers without running the audit */
+if ( defined( 'AWSTA_LIB' ) ) { return; }
+
+$only   = trim( (string) awsta_opt( 'type', '' ) );
+$limit  = max( 0, (int) awsta_opt( 'limit', 5000 ) );
+$offset = max( 0, (int) awsta_opt( 'offset', 0 ) );
+$show   = max( 1, (int) awsta_opt( 'show', 5 ) );
+
+if ( ! function_exists( 'get_post_meta' ) ) {
+	fwrite( STDERR, "WordPress is not loaded.\n" );
+	exit( 1 );
+}
+
 echo "SEO title/description audit — " . home_url() . "\n";
+echo 'type=' . ( $only !== '' ? $only : 'ALL' ) . '  limit=' . ( $limit > 0 ? $limit : 'all' ) . '  offset=' . $offset . "\n";
 echo str_repeat( '-', 96 ) . "\n";
 
-$tot = array( 'n' => 0, 'miss_t' => 0, 'miss_d' => 0, 'dup_t' => 0, 'dup_d' => 0 );
+$tot  = array( 'n' => 0, 'miss_t' => 0, 'miss_d' => 0, 'dup_t' => 0, 'dup_d' => 0 );
+$next = array();
 
 /* Public post types. */
 $types = get_post_types( array( 'public' => true ), 'objects' );
@@ -179,12 +197,15 @@ foreach ( $types as $pt ) {
 		continue;
 	}
 	$ids = get_posts( array(
-		'post_type'      => $pt->name,
-		'post_status'    => 'publish',
-		'posts_per_page' => $limit > 0 ? $limit : -1,
-		'fields'         => 'ids',
-		'no_found_rows'  => true,
-		'cache_results'  => false,
+		'post_type'               => $pt->name,
+		'post_status'             => 'publish',
+		'posts_per_page'          => $limit > 0 ? $limit : -1,
+		'offset'                  => $offset,
+		'fields'                  => 'ids',
+		'no_found_rows'           => true,
+		'cache_results'           => true,
+		'update_post_meta_cache'  => true,
+		'update_post_term_cache'  => false,
 	) );
 	$rows = array();
 	foreach ( $ids as $id ) {
@@ -193,6 +214,9 @@ foreach ( $types as $pt ) {
 	$r = awsta_report( 'post:' . $pt->name, $rows, $show );
 	foreach ( array( 'n', 'miss_t', 'miss_d', 'dup_t', 'dup_d' ) as $k ) {
 		$tot[ $k ] += $r[ $k ];
+	}
+	if ( $limit > 0 && count( $ids ) >= $limit ) {
+		$next[] = 'post:' . $pt->name . ' -> --type=' . $pt->name . ' --limit=' . $limit . ' --offset=' . ( $offset + $limit );
 	}
 }
 
@@ -206,6 +230,7 @@ foreach ( $taxes as $tx ) {
 		'taxonomy'   => $tx->name,
 		'hide_empty' => true,
 		'number'     => $limit > 0 ? $limit : 0,
+		'offset'     => $offset,
 	) );
 	if ( is_wp_error( $terms ) ) {
 		continue;
@@ -218,8 +243,17 @@ foreach ( $taxes as $tx ) {
 	foreach ( array( 'n', 'miss_t', 'miss_d', 'dup_t', 'dup_d' ) as $k ) {
 		$tot[ $k ] += $r[ $k ];
 	}
+	if ( $limit > 0 && count( $terms ) >= $limit ) {
+		$next[] = 'tax:' . $tx->name . ' -> --type=' . $tx->name . ' --limit=' . $limit . ' --offset=' . ( $offset + $limit );
+	}
 }
 
 echo str_repeat( '-', 96 ) . "\n";
-printf( "%-22s items=%-6d missing-title=%-5d missing-desc=%-5d dup-title=%-5d dup-desc=%-5d\n", 'TOTAL', $tot['n'], $tot['miss_t'], $tot['miss_d'], $tot['dup_t'], $tot['dup_d'] );
+printf( "%-22s items=%-6d missing-title=%-5d missing-desc=%-5d dup-title=%-5d dup-desc=%-5d\n", 'TOTAL (this batch)', $tot['n'], $tot['miss_t'], $tot['miss_d'], $tot['dup_t'], $tot['dup_d'] );
+if ( $next ) {
+	echo "More to check — run each of these for the next batch:\n";
+	foreach ( $next as $n ) {
+		echo '    ' . $n . "\n";
+	}
+}
 echo "Done. This was read-only.\n";

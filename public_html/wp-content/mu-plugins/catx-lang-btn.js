@@ -52,9 +52,14 @@ function btn(){addX();
  b.setAttribute('aria-label','Language: '+((LIST.filter(function(l){return l[0]===c})[0]||[0,'English'])[1]));b.setAttribute('aria-haspopup','dialog');
  B=b;b.addEventListener('click',function(){open(go)});
  var t=D.querySelector('.menu-toggle:not([style*="display: none"]),.wp-block-navigation__responsive-container-open');
- if(t&&t.offsetParent){t.parentNode.insertBefore(b,t);var cs=getComputedStyle(t);b.style.color=cs.color;return}
- var h=D.querySelector('header,.site-header,.topbar,.appbar,[class*=header]');
- if(h){var row=[].filter.call(h.querySelectorAll('nav,.main-navigation ul,.inside-header'),function(n){return n.offsetParent})[0]||h;var a=row.querySelector('a');b.style.color=getComputedStyle(a||h).color;row.appendChild(b);return}
+ if(t&&t.offsetParent){t.parentNode.insertBefore(b,t)}
+ else{var h=D.querySelector('header,.site-header,.topbar,.appbar,[class*=header]');
+  if(h){var row=[].filter.call(h.querySelectorAll('nav,.main-navigation ul,.inside-header'),function(n){return n.offsetParent})[0]||h;row.appendChild(b)}}
+ /* f902: copy the Menu button colour now and again after load. At DOMContentLoaded the toggle can still be its
+    pre-CSS (dark) colour, which left the language button dark on the dark green mobile bar; re-reading the toggle
+    on load (and once more shortly after, for late theme CSS) keeps the button matching the Menu button. */
+ function paint(){var m=D.querySelector('.menu-toggle:not([style*="display: none"]),.wp-block-navigation__responsive-container-open');if(m&&m.offsetParent){b.style.color=getComputedStyle(m).color;return}var a=D.querySelector('header a,.site-header a');if(a)b.style.color=getComputedStyle(a).color}
+ paint();W.addEventListener('load',paint);setTimeout(paint,400);setTimeout(paint,1500);
 }
 if(D.readyState==='loading')D.addEventListener('DOMContentLoaded',btn);else btn();
 })();

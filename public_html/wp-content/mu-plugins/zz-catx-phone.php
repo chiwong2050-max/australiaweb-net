@@ -103,7 +103,19 @@ add_action('rest_api_init',function(){ register_rest_route('catx/v1','/phone',['
   if($k==='wp'){ $c=cxp_cfg(); if(get_post_type((int)$id)!==($c['pt']??'')) return new WP_Error('bad','Bad listing',['status'=>400]); $name=get_the_title((int)$id); }
   global $wpdb; $ip=fb_iphash();
   if((int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM ".fb_table()." WHERE ip_hash=%s AND created>%s",$ip,gmdate('Y-m-d H:i:s',time()-3600)))>=5) return new WP_Error('rate',cxp_t('Sorry, please try again later.'),['status'=>429]);
-  if(($ts=fb_ts_keys())){ $tok=sanitize_text_field((string)($r['cf-turnstile-response']??'')); if(!($tok==='' && !empty($r['aw_ts_lazy']))){ $v=wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify',['timeout'=>8,'body'=>['secret'=>$ts[1],'response'=>$tok]]); $j=json_decode(wp_remote_retrieve_body($v),true); if(empty($j['success'])) return new WP_Error('ts',cxp_t('Sorry, please try again later.'),['status'=>400]); } }
+  if(($ts=fb_ts_keys())){
+   $tok=sanitize_text_field((string)($r['cf-turnstile-response']??''));
+   if($tok==='' && !empty($r['aw_ts_lazy'])){
+    /* 2026-12-10: no unlimited lazy skip (a hand-crafted aw_ts_lazy=1 must not bypass Turnstile). The script
+       could not load in this browser: allow at most 2 per IP per hour, the same limit the shared anti-spam
+       check uses. Over the limit, reject. This route is not covered by the shared gate, so the counter lives here. */
+    if(function_exists('catx_as_hit') && !catx_as_hit('cxp_lazy',2,HOUR_IN_SECONDS)) return new WP_Error('ts',cxp_t('Sorry, please try again later.'),['status'=>429]);
+   } else {
+    $v=wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify',['timeout'=>8,'body'=>['secret'=>$ts[1],'response'=>$tok]]);
+    $j=json_decode(wp_remote_retrieve_body($v),true);
+    if(empty($j['success'])) return new WP_Error('ts',cxp_t('Sorry, please try again later.'),['status'=>400]);
+   }
+  }
   $url=esc_url_raw(mb_substr((string)$r['url'],0,500)); if($url && wp_parse_url($url,PHP_URL_HOST)!==wp_parse_url(home_url(),PHP_URL_HOST)) $url='';
   $msg='Phone suggestion: '.$ph.' | owner: '.(!empty($r['owner'])?'yes':'no').' | listing: '.mb_substr($name,0,120).' [ref:'.$ref.'] (approve in wp-admin > Tools > Phone suggestions)';
   $wpdb->insert(fb_table(),['blog_id'=>get_current_blog_id(),'created'=>gmdate('Y-m-d H:i:s'),'type'=>'phone','message'=>$msg,'email'=>'','url'=>$url,'lang'=>substr(cxp_lang(),0,5),'ip_hash'=>$ip,'status'=>'new']);

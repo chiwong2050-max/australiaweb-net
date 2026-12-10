@@ -178,9 +178,12 @@ add_action('rest_api_init', function(){
       if ($n>=5) return new WP_Error('fb_rate',fb_t('Sorry, please try again later.',$lt),['status'=>429]);
       if (($ts=fb_ts_keys())){
         $tok=sanitize_text_field(wp_unslash((string)($r['cf-turnstile-response']??'')));
-        // 2026-12-10: Turnstile loads only when the dialog opens; if the script could not load in this browser the
-        // message is still stored (pending review) rather than dead-ended. Same rule as Report-a-problem.
-        if (!($tok==='' && !empty($r['aw_ts_lazy']))){
+        if ($tok==='' && !empty($r['aw_ts_lazy'])){
+          // 2026-12-10: Turnstile loads only when the dialog opens. If the script could not load in this browser the
+          // message is still stored (pending review) rather than dead-ended - but only through a limited fallback:
+          // at most 2 per IP per hour, the same limit the shared anti-spam check uses. Never unlimited.
+          if (function_exists('catx_as_hit') && !catx_as_hit('fb_lazy',2,HOUR_IN_SECONDS)) return new WP_Error('fb_ts',fb_t('Sorry, please try again later.',$lt),['status'=>429]);
+        } else {
           $v=wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify',['timeout'=>8,'body'=>['secret'=>$ts[1],'response'=>$tok]]);
           $j=json_decode(wp_remote_retrieve_body($v),true);
           if (empty($j['success'])) return new WP_Error('fb_ts',fb_t('Sorry, please try again later.',$lt),['status'=>400]);

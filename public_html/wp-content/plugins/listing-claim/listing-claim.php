@@ -195,10 +195,11 @@ function lcv_guard_ok() {
 	$k = lcv_ts_keys(); if ( ! $k ) { return true; }
 	$tok = sanitize_text_field( wp_unslash( $_POST['cf-turnstile-response'] ?? '' ) );
 	if ( ! $tok ) {
-		// 2026-12-10: Turnstile now loads only when the claim panel is opened. If the script could not load in this
-		// browser, let the claim start (the emailed 6-digit code is the real gate) instead of dead-ending the visitor.
-		if ( ! empty( $_POST['aw_ts_lazy'] ) ) { return true; }
-		return false;
+		// 2026-12-10: Turnstile loads only when the claim panel is opened, so a missing token is not proof of a bot and
+		// must not dead-end a real visitor. The old lazy skip (aw_ts_lazy) returned true unconditionally, which let
+		// anyone POST aw_ts_lazy=1 and bypass Turnstile entirely - it is removed. The honeypot and the fill-time token
+		// were already checked above; a missing token now also has to pass a hard 3-per-IP-per-hour limit. Never unlimited.
+		return lcv_rl( 'lazy' . lcv_iph(), 3, HOUR_IN_SECONDS );
 	}
 	$r = wp_remote_post( 'https://challenges.cloudflare.com/turnstile/v0/siteverify', array( 'timeout' => 10, 'body' => array( 'secret' => $k[1], 'response' => $tok, 'remoteip' => lcv_ip() ) ) );
 	if ( is_wp_error( $r ) ) { return false; }
