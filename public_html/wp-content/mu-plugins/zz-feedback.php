@@ -143,7 +143,7 @@ function shut(){clearTimeout(tm);if(d.close)d.close();else d.removeAttribute('op
 document.querySelectorAll('[data-fb-open]').forEach(function(b){b.addEventListener('click',open);b.addEventListener('keydown',function(e){if(e.key==='Enter')open();});});
 f.querySelector('.fb-cancel').onclick=shut;D.querySelector('.fb-close').onclick=shut;
 function err(t){m.className='fb-err';m.textContent=t||L.fail;}
-function dosend(em){var fd=new FormData(f);fd.append('elapsed',Date.now()-t0);if(!tok&&SK)fd.append('aw_ts_lazy','1');var h={};if(nonce)h['X-WP-Nonce']=nonce;
+function dosend(em){var fd=new FormData(f);fd.append('elapsed',Date.now()-t0);if(!tok&&!fd.get('cf-turnstile-response')&&!fd.get('aw_ts_lazy'))fd.append('aw_ts_lazy','1');var h={};if(nonce)h['X-WP-Nonce']=nonce;
 sb.disabled=true;sb.textContent=L.sending;
 fetch(api,{method:'POST',body:fd,headers:h,credentials:'same-origin'}).then(function(r){return r.json().catch(function(){return {};}).then(function(j){return [r.ok&&j&&j.ok,j];});}).then(function(x){
  if(x[0]){f.reset();f.hidden=true;D.querySelector('.fb-ok').textContent='✅ '+L.done;D.querySelector('.fb-to').textContent=em?L.to.replace('%s',em):'';D.hidden=false;D.querySelector('.fb-close').focus();tm=setTimeout(shut,5000);}

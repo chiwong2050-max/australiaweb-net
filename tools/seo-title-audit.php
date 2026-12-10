@@ -18,12 +18,13 @@
  *   only 5000 rows, so it finishes well under 5 minutes.
  *
  * HOW TO RUN (pick one)
- *   1) WP-CLI:      wp eval-file tools/seo-title-audit.php -- --type=place --limit=5000 --offset=0
- *                   (everything after the "--" is handed to the script; without the "--" WP-CLI rejects the flags)
+ *   1) WP-CLI:      AWSTA_ARGS="--type=place --limit=5000 --offset=0" wp eval-file tools/seo-title-audit.php
+ *                   (WP-CLI >= 2.12 rejects unknown options, even after "--", so the options are passed through
+ *                   the AWSTA_ARGS environment variable instead of the command line)
  *   2) Plain PHP:   php tools/seo-title-audit.php /path/to/public_html --type=place --limit=5000 --offset=0
  *                   (the folder must contain wp-load.php; it may be omitted to use the current folder)
  *
- * OPTIONS
+ * OPTIONS (read from the command line first, then from the AWSTA_ARGS environment variable)
  *   --type=<slug>   only audit this post type or taxonomy (recommended; big types need it together with --limit)
  *   --limit=<n>     how many items to check per type this run (default 5000; 0 = all, which can time out on big types)
  *   --offset=<n>    how many items to skip before the batch starts (default 0; add your --limit for the next batch)
@@ -48,12 +49,32 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Read a --name=value / name=value option from the command line. WP-CLI leaves everything after "--" in
- * $GLOBALS['argv'] and the plain-PHP run puts it there too, so one scan covers both. The leading dashes are
- * optional so "type=place" parses as well as "--type=place".
+ * The options to read: the command line first ($GLOBALS['argv'], which also holds everything after "--" for a
+ * plain-PHP run), then the AWSTA_ARGS environment variable. AWSTA_ARGS exists because WP-CLI (>= 2.12) rejects
+ * options it does not know, even after "--", so "wp eval-file" cannot take --type/--limit/--offset on the line.
+ */
+function awsta_args() {
+	$args = array();
+	foreach ( (array) ( $GLOBALS['argv'] ?? array() ) as $a ) {
+		$args[] = (string) $a;
+	}
+	$env = trim( (string) getenv( 'AWSTA_ARGS' ) );
+	if ( '' !== $env ) {
+		foreach ( preg_split( '/\s+/', $env ) as $a ) {
+			if ( '' !== $a ) {
+				$args[] = $a;
+			}
+		}
+	}
+	return $args;
+}
+
+/**
+ * Read a --name=value / name=value option from the command line or AWSTA_ARGS. The leading dashes are optional
+ * so "type=place" parses as well as "--type=place".
  */
 function awsta_opt( $name, $default = '' ) {
-	foreach ( (array) ( $GLOBALS['argv'] ?? array() ) as $a ) {
+	foreach ( awsta_args() as $a ) {
 		$a = ltrim( (string) $a, '-' );
 		if ( 0 === strpos( $a, $name . '=' ) ) {
 			return substr( $a, strlen( $name ) + 1 );

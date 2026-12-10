@@ -59,6 +59,12 @@ if ( ! function_exists( 'awsta_opt' ) ) {
 	check( 'awsta_opt default',  'D'       === awsta_opt( 'missing', 'D' ), 'default not returned' );
 	$GLOBALS['argv'] = array( 'x', 'type=category' );
 	check( 'awsta_opt bare name=value', 'category' === awsta_opt( 'type' ), 'got ' . var_export( awsta_opt( 'type' ), true ) );
+	putenv( 'AWSTA_ARGS=--type=aw_place --limit=50 --offset=100' );
+	$GLOBALS['argv'] = array( 'x' );
+	check( 'awsta_opt reads AWSTA_ARGS', 'aw_place' === awsta_opt( 'type' ) && '50' === awsta_opt( 'limit' ) && '100' === awsta_opt( 'offset' ), 'AWSTA_ARGS not read' );
+	$GLOBALS['argv'] = array( 'x', '--type=category' );
+	check( 'awsta_opt command line wins over AWSTA_ARGS', 'category' === awsta_opt( 'type' ), 'argv should take precedence' );
+	putenv( 'AWSTA_ARGS' );
 }
 
 if ( function_exists( 'awsta_norm' ) ) {
@@ -73,15 +79,21 @@ echo "\n3) regression guards (the requested changes must stay in the source)\n";
 $lc = src( $ROOT, 'public_html/wp-content/plugins/listing-claim/listing-claim.php' );
 check( 'claim: unlimited aw_ts_lazy skip is gone', 0 === preg_match( '/aw_ts_lazy[\s\S]{0,60}return true/', $lc ), 'the unconditional skip came back' );
 check( 'claim: 3-per-IP-per-hour lazy fallback added', false !== strpos( $lc, "lcv_rl( 'lazy' . lcv_iph(), 3, HOUR_IN_SECONDS )" ), 'missing the 3/hour limit' );
+check( 'claim: prints the always-on lazy field script', false !== strpos( $lc, "getElementById('claim')" ) && false !== strpos( $lc, "i.name=\"aw_ts_lazy\"" ), 'missing the submit-time aw_ts_lazy script' );
+check( 'claim: keeps honeypot + fill-time guard', false !== strpos( $lc, "\$_POST['lcv_hp']" ) && false !== strpos( $lc, "'lcv_t'" ), 'honeypot/fill-time guard missing' );
 
 $ph = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-catx-phone.php' );
 check( 'phone: lazy path limited to 2/hour', false !== strpos( $ph, "catx_as_hit('cxp_lazy',2,HOUR_IN_SECONDS)" ), 'missing limit' );
 
 $fb = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-feedback.php' );
 check( 'feedback: lazy path limited to 2/hour', false !== strpos( $fb, "catx_as_hit('fb_lazy',2,HOUR_IN_SECONDS)" ), 'missing limit' );
+check( 'feedback: lazy flag no longer depends on SK', false === strpos( $fb, "if(!tok&&SK)fd.append('aw_ts_lazy','1');" ), 'the SK-gated lazy flag came back' );
+check( 'feedback: always sends aw_ts_lazy when no token', false !== strpos( $fb, "if(!tok&&!fd.get('cf-turnstile-response')&&!fd.get('aw_ts_lazy'))fd.append('aw_ts_lazy','1');" ), 'missing the token-only lazy flag' );
 
 $cls = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-aw-cls.php' );
-check( 'cls: mobile language button forced white', false !== strpos( $cls, '#catx-lang-btn{color:#fff!important;border-color:#fff!important}' ), 'missing white force' );
+check( 'cls: mobile language button forced white', false !== strpos( $cls, "nav#site-navigation #catx-lang-btn{color:#fff!important;border-color:#fff!important}" ), 'missing white force' );
+check( 'cls: menu bar uses flex-wrap:wrap', false !== strpos( $cls, "nav#site-navigation .inside-navigation{display:flex;align-items:center;flex-wrap:wrap}" ), 'menu bar is not wrapping' );
+check( 'cls: ad-bar row rules present', false !== strpos( $cls, ".google-auto-placed" ) && false !== strpos( $cls, "flex:0 0 100%!important" ) && false !== strpos( $cls, "order:100" ), 'missing the Google ad-bar rules' );
 
 $js = src( $ROOT, 'public_html/wp-content/mu-plugins/catx-lang-btn.js' );
 check( 'js: language button re-copies menu colour after load', false !== strpos( $js, "addEventListener('load',paint)" ), 'missing after-load re-copy' );
@@ -89,6 +101,7 @@ check( 'js: language button re-copies menu colour after load', false !== strpos(
 $au = src( $ROOT, 'tools/seo-title-audit.php' );
 check( 'audit: reads --offset', false !== strpos( $au, "awsta_opt( 'offset'" ), 'missing offset option' );
 check( 'audit: passes offset to the query', 1 === preg_match( '/[\'"]offset[\'"]\s*=>\s*\$offset/', $au ), 'offset not used in the query' );
+check( 'audit: reads AWSTA_ARGS for wp eval-file', false !== strpos( $au, "getenv( 'AWSTA_ARGS' )" ), 'missing AWSTA_ARGS support' );
 
 echo "\n" . str_repeat( '-', 60 ) . "\n";
 echo "PASS $pass  FAIL $fail\n";

@@ -53,15 +53,27 @@ add_action('wp_head', function () {
          on body.archive > div#page. A flex row with the toggle inline-flex keeps the language button
          (left) and the Menu button (right, margin-left:auto) on ONE row, before and after the button is
          injected, so the bar never grows. Mobile only - desktop is untouched. */
-      .   'nav#site-navigation .inside-navigation{display:flex;align-items:center;flex-wrap:nowrap}'
+      .   'nav#site-navigation .inside-navigation{display:flex;align-items:center;flex-wrap:wrap}'
       .   'nav#site-navigation .menu-toggle,nav#site-navigation .wp-block-navigation__responsive-container-open{display:inline-flex}'
       .   'nav#site-navigation .inside-navigation .menu-toggle{margin-left:auto}'
-      /* 2026-12-10: the language button must stay white on the dark green mobile bar. The button JS copies the
-         Menu button's colour, but at DOMContentLoaded that colour can still be dark, so force white here. */
-      .   '#catx-lang-btn{color:#fff!important;border-color:#fff!important}'
       /* when the menu is open, wrap so the menu list still gets its own full-width row under the bar */
       .   'nav#site-navigation.toggled .inside-navigation{flex-wrap:wrap}'
       .   'nav#site-navigation.toggled .inside-navigation>#primary-menu,nav#site-navigation.toggled .inside-navigation>.main-nav,nav#site-navigation.toggled .inside-navigation>ul.menu{flex:1 1 100%;order:99}'
+      /* 2026-12-10 (language button colour): on phones catx-lang-btn.js copies the Menu button colour at
+         DOMContentLoaded, while the Menu button is still dark (rgb(15,23,42)), and writes it as an inline
+         style. The Menu button turns white later, the language button stays dark on the dark green bar.
+         Force the language button in the mobile menu bar to white (colour + border, !important beats the
+         inline style). Mobile only; desktop already gets white. */
+      .   'nav#site-navigation #catx-lang-btn{color:#fff!important;border-color:#fff!important}'
+      /* 2026-12-10 (ad in menu bar): Google Auto ads places div.google-auto-placed inside the mobile menu bar.
+         With nowrap it sat beside the language and Menu buttons and squeezed them, and its ins.adsbygoogle has
+         an inline margin-left:-100px and z-index:30, so the ad covered both buttons. Now the bar may wrap: the
+         buttons stay on row 1 (flex-shrink 0, position relative, z-index above the ad) and any Google ad in the
+         bar takes its own full-width row under the buttons (flex-basis 100%, order 100), with the negative left
+         offset cancelled. The open menu list has order 99, so it stays right under the buttons and above the ad. Mobile only. */
+      .   'nav#site-navigation .inside-navigation>#catx-lang-btn,nav#site-navigation .inside-navigation>.menu-toggle,nav#site-navigation .inside-navigation>.wp-block-navigation__responsive-container-open{flex-shrink:0;position:relative;z-index:40}'
+      .   'nav#site-navigation .inside-navigation>.google-auto-placed,nav#site-navigation .inside-navigation>ins.adsbygoogle{flex:0 0 100%!important;width:100%!important;max-width:100%!important;order:100;margin-left:0!important;margin-right:0!important;left:0!important;position:relative}'
+      .   'nav#site-navigation .inside-navigation .google-auto-placed ins.adsbygoogle,nav#site-navigation .inside-navigation>ins.adsbygoogle{margin-left:0!important;margin-right:0!important;left:0!important;max-width:100%!important}'
       . '}'
       . '</style>' . "\n";
 }, 99);

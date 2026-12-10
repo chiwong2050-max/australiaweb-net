@@ -233,6 +233,7 @@ function lcv_block( $id ) {
 		</form>
 	</details>
 	<?php echo lcv_ts_js(); // phpcs:ignore -- loads Turnstile only when the panel is opened
+	echo "<script>(function(){var d=document.getElementById('claim');if(!d)return;var f=d.querySelector('form');if(!f)return;f.addEventListener('submit',function(){var t=f.querySelector('[name=\"cf-turnstile-response\"]');if(t&&t.value)return;if(!f.querySelector('input[name=\"aw_ts_lazy\"]')){var i=document.createElement('input');i.type='hidden';i.name='aw_ts_lazy';i.value='1';f.appendChild(i)}})})();</script>";
 	return ob_get_clean();
 }
 /* Render once per listing: the_content (theme templates) or get_footer (Directorist template mode). Not used on localaus (localaus-claim calls lcv_block). */
