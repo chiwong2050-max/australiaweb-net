@@ -31,6 +31,7 @@ $files = array(
 	'public_html/wp-content/mu-plugins/catx-lang-btn.js',
 	'public_html/wp-content/plugins/listing-claim/listing-claim.php',
 	'tools/seo-title-audit.php',
+	'public_html/wp-content/mu-plugins/zz-aw-seo-doctor-20261211.php',
 );
 
 echo "\n1) php -l\n";
@@ -102,6 +103,21 @@ $au = src( $ROOT, 'tools/seo-title-audit.php' );
 check( 'audit: reads --offset', false !== strpos( $au, "awsta_opt( 'offset'" ), 'missing offset option' );
 check( 'audit: passes offset to the query', 1 === preg_match( '/[\'"]offset[\'"]\s*=>\s*\$offset/', $au ), 'offset not used in the query' );
 check( 'audit: reads AWSTA_ARGS for wp eval-file', false !== strpos( $au, "getenv( 'AWSTA_ARGS' )" ), 'missing AWSTA_ARGS support' );
+
+echo "\n4) SEO doctor 2026-12-11 (near-miss targets + head tags)\n";
+$sd = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-aw-seo-doctor-20261211.php' );
+check( 'seo: applecross near-miss target present', false !== strpos( $sd, '/places/wa/applecross-art-framing-applecross/' ), 'missing the Applecross landing path' );
+check( 'seo: ghana near-miss target present', false !== strpos( $sd, '/world/ghana/type/mountain-peak/' ), 'missing the Ghana mountain-peak landing path' );
+check( 'seo: applecross targets "art gallery"', false !== strpos( $sd, 'art gallery in Applecross' ), 'the Applecross H1 does not name an art gallery' );
+check( 'seo: ghana targets "Mountains in Ghana" and the map', false !== strpos( $sd, 'Mountains in Ghana and their location map' ), 'the Ghana title/H1 does not carry the query words' );
+check( 'seo: an opening paragraph (awsd-lead) is printed on both targets', 2 === substr_count( $sd, 'class="awsd-lead"' ), 'expected the first-paragraph lead on both targets' );
+check( 'seo: overrides archive H1 (type page)', false !== strpos( $sd, "add_filter( 'get_the_archive_title'" ) && false !== strpos( $sd, "\$x['h1']" ), 'type-page H1 not overridden' );
+check( 'seo: overrides place H1 (the_title)', false !== strpos( $sd, "add_filter( 'the_title'" ), 'place H1 not overridden' );
+check( 'seo: fills empty meta description from real data', false !== strpos( $sd, 'function awsd_auto()' ) && false !== strpos( $sd, "rank_math/frontend/description" ), 'missing the data-built description fallback' );
+check( 'seo: safety net emits a description tag only when missing', false !== strpos( $sd, '<meta name="description" content="' ), 'missing the head-tag safety net' );
+check( 'seo: does not touch robots/noindex', false === strpos( $sd, 'frontend/robots' ) && false === strpos( $sd, "'wp_robots'" ) && false === strpos( $sd, 'X-Robots-Tag' ), 'this file must not change robots rules' );
+check( 'seo: does not add ads', false === strpos( $sd, 'adsbygoogle' ), 'this file must not add ad code' );
+check( 'seo: does not add redirects', false === strpos( $sd, 'wp_redirect' ) && false === strpos( $sd, 'wp_safe_redirect' ), 'this file must not change redirects' );
 
 echo "\n" . str_repeat( '-', 60 ) . "\n";
 echo "PASS $pass  FAIL $fail\n";
