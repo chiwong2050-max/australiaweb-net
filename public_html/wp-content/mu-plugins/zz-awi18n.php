@@ -39,6 +39,12 @@ function awi18n_hl( $l ) { $x = array( 'zh' => 'zh-Hans', 'zh-hant' => 'zh-Hant'
 	$h = file_get_contents( $f ); $ok = ! empty( $m['pages'][ $p ]['langs'] ) ? $m['pages'][ $p ]['langs'] : array( $l );
 	$h = preg_replace_callback( '#<link href="[^"]*" hreflang="([A-Za-z-]+)" rel="alternate"/>\n?#', function ( $x ) use ( $ok ) { $c = strtolower( $x[1] ); $c = 'zh-hans' === $c ? 'zh' : $c; return ( in_array( $c, array( 'en-au', 'x-default' ), true ) || in_array( $c, $ok, true ) ) ? $x[0] : ''; }, $h );
 	$h = preg_replace_callback( '#<a href="/(zh-hant|zh|ja|ko|de|fr|es|id|vi|hi|th|ms|it|nl|pt|ar|tl|el|pa|ne|ur|fa|tr|ta|pl|ru|uk|sw|bn|mr|te|he|ro|ha|am|yo|my|az|uz|zu|so|km|si|hu|cs|sv|sr|kk|hy|bg|da|fi|no|sk|hr|ka|lt|lv)(/[^"]*)" hreflang="[^"]*" lang="[^"]*"( style="[^"]*")?>[^<]*</a>( · )?#', function ( $x ) use ( $ok ) { return in_array( $x[1], $ok, true ) ? $x[0] : ''; }, $h );
+	/* 2026-12-10 aw-gsc-i18n-canonical: the static HTML is a copy of the English page, so it shipped with the
+	   ENGLISH canonical, which is why Google kept showing our /es/ (Spanish) route pages to English searchers
+	   (Stuart Highway: 2,779 impressions, 0 clicks). Rebuild the head for the served language: self-canonical,
+	   hreflang en + en-AU + every real translation + x-default -> English, and the language title/meta.
+	   Function lives in zz-aw-hreflang-titles-20261204.php (loads earlier). Undo: delete this block. */
+	if ( function_exists( 'aw_gsc_fix_i18n_html' ) ) { $h = aw_gsc_fix_i18n_html( $h, $l, $p, $host ); }
 	/* awlc multilingual listen inject — Undo: /root/bk/listen-ml-20261107/UNDO.sh
 	 * Only shows Listen when a matching-language MP3 exists (skipped langs = no file = no button).
 	 * Script marked noptimize so Autoptimize cannot rewrite it. */

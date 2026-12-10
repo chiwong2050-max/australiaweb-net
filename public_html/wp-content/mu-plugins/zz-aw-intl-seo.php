@@ -10,7 +10,7 @@ function awis_ctx(){ static $x=false; if($x!==false) return $x; $x=null;
     elseif($h && function_exists('aww_country') && ($c=aww_country($h))) $x=['k'=>'country','where'=>$c['name'],'n'=>(int)$c['n']]; }
   return $x; }
 add_filter('rank_math/frontend/title',function($t){ $x=awis_ctx(); if(!$x) return $t; $pg=(!empty($x['p'])&&$x['p']>1)?' (page '.$x['p'].')':'';
-  if($x['k']==='type') return $x['t'][0].' in '.$x['where'].': map and guide'.$pg.' | Australia Web';
+  if($x['k']==='type') return $x['t'][0].' in '.$x['where'].($x['n']?': '.number_format($x['n']).' places to visit, map and directions':': map and guide').$pg.' | Australia Web';
   if($x['k']==='country') return 'Things to do in '.$x['where'].': beaches, waterfalls, lookouts and parks | Australia Web';
   return 'Explore the world by country: places to visit, map and guides | Australia Web'; },120);
 add_filter('rank_math/frontend/description',function($d){ $x=awis_ctx(); if(!$x) return $d;

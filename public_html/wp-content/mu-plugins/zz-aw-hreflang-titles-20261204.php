@@ -38,6 +38,24 @@ function aw_gsc_title_map() {
 				'desc'  => 'Guide de la Hume Highway entre Sydney et Melbourne : itinéraire, distance, villes historiques et conseils de voyage.',
 			),
 		),
+		'/travel-road-trips/routes-2/pacific-highway/'    => array(
+			'en' => array(
+				'title' => 'Pacific Highway road trip guide, Sydney to Brisbane – Australia Web',
+				'desc'  => 'Plan a Pacific Highway road trip between Sydney and Brisbane: route, distance, coastal towns, rest stops and travel tips.',
+			),
+		),
+		'/travel-road-trips/routes-2/great-ocean-road/'   => array(
+			'en' => array(
+				'title' => 'Great Ocean Road drive, Torquay to Warrnambool: route and stops – Australia Web',
+				'desc'  => 'Plan a Great Ocean Road drive in Victoria from Torquay to Warrnambool: route, distance, towns, lookouts and travel tips.',
+			),
+		),
+		'/travel-road-trips/routes-2/grand-pacific-drive/' => array(
+			'en' => array(
+				'title' => 'Grand Pacific Drive guide, Royal National Park to Wollongong – Australia Web',
+				'desc'  => 'Plan a Grand Pacific Drive trip in NSW from the Royal National Park to Wollongong: route, distance, the Sea Cliff Bridge and travel tips.',
+			),
+		),
 		'/toilet-finder/near-me/'                     => array(
 			'en' => array(
 				'title' => 'Public toilets near me in Australia – Australia Web',
