@@ -139,7 +139,7 @@ function awtrip_throttle($key, $min_seconds) {
 --------------------------------------------------------------------------- */
 function awtrip_round4($n) { return round((float) $n, 4); }
 
-function awtrip_get_leg($a, $b) {
+function awtrip_get_leg($a, $b, $timeout_s = 8) {
 	global $wpdb;
 	$fl = awtrip_round4($a['latitude']);  $fg = awtrip_round4($a['longitude']);
 	$tl = awtrip_round4($b['latitude']);  $tg = awtrip_round4($b['longitude']);
@@ -159,8 +159,9 @@ function awtrip_get_leg($a, $b) {
 		);
 	}
 
-	/* 2. Ask OSRM (1 req/second). */
-	$raw = awtrip_osrm_fetch($a, $b);
+	/* 2. Ask OSRM (1 req/second). The timeout is capped by the caller so a slow
+	   service cannot eat the request's whole time budget on one leg. */
+	$raw = awtrip_osrm_fetch($a, $b, $timeout_s);
 	if ($raw) {
 		$wpdb->replace($t, array(
 			'from_lat' => $fl, 'from_lng' => $fg, 'to_lat' => $tl, 'to_lng' => $tg,
@@ -175,10 +176,10 @@ function awtrip_get_leg($a, $b) {
 	return awtrip_estimate_leg($a, $b);
 }
 
-function awtrip_osrm_fetch($a, $b) {
+function awtrip_osrm_fetch($a, $b, $timeout_s = 8) {
 	awtrip_throttle('osrm', 1.0);
 	$url = awtrip_osrm_base() . '/route/v1/driving/' . $a['longitude'] . ',' . $a['latitude'] . ';' . $b['longitude'] . ',' . $b['latitude'] . '?overview=full&geometries=polyline';
-	$res = wp_remote_get($url, array('timeout' => 8, 'headers' => array('User-Agent' => awtrip_ua())));
+	$res = wp_remote_get($url, array('timeout' => max(2, min(8, (int) $timeout_s)), 'headers' => array('User-Agent' => awtrip_ua())));
 	if (is_wp_error($res) || wp_remote_retrieve_response_code($res) !== 200) return null;
 	$data = json_decode(wp_remote_retrieve_body($res), true);
 	if (!isset($data['routes'][0]) || !isset($data['routes'][0]['distance'])) return null;
@@ -252,7 +253,7 @@ function awtrip_geocode($query, $near = '') {
 	return $out;
 }
 
-function awtrip_reverse_geocode($lat, $lng) {
+function awtrip_reverse_geocode($lat, $lng, $timeout_s = 8) {
 	global $wpdb;
 	$t = $wpdb->prefix . 'awtrip_places_cache';
 	$box = 0.25;
@@ -278,7 +279,7 @@ function awtrip_reverse_geocode($lat, $lng) {
 	$url = awtrip_nominatim_base() . '/reverse?' . http_build_query(array(
 		'lat' => $lat, 'lon' => $lng, 'format' => 'jsonv2', 'zoom' => 10, 'addressdetails' => 1,
 	));
-	$res = wp_remote_get($url, array('timeout' => 8, 'headers' => array('User-Agent' => awtrip_ua(), 'Accept-Language' => 'en')));
+	$res = wp_remote_get($url, array('timeout' => max(2, min(8, (int) $timeout_s)), 'headers' => array('User-Agent' => awtrip_ua(), 'Accept-Language' => 'en')));
 	if (is_wp_error($res) || wp_remote_retrieve_response_code($res) !== 200) return null;
 	$el = json_decode(wp_remote_retrieve_body($res), true);
 	if (!is_array($el)) return null;
@@ -355,20 +356,68 @@ function awtrip_place_types($ids) {
 	return $map;
 }
 
-/** Published aw_place posts with coordinates inside a bounding box. */
-function awtrip_local_candidates($bounds, $limit = 400) {
+/** Published aw_place posts in a corridor around the day's route, ranked in SQL
+    (scenic type, then closeness to the route) BEFORE the LIMIT.
+
+    The old version read one big bounding box with an unordered LIMIT, so on a
+    dense day the good stops sat past the cut-off and the day came back empty
+    once the 40 km start-skip was applied. We now sample the route and read a
+    small indexed box around each sample, then let the database order by scenic
+    tier and distance-to-route so the best candidates always survive the LIMIT.
+    One query per day, each box on the indexed lat/lng columns, so it stays fast. */
+function awtrip_corridor_candidates($line, $corridor_m = 15000, $limit = 400) {
 	global $wpdb;
-	list($min_lat, $min_lng, $max_lat, $max_lng) = $bounds;
+	if (!is_array($line) || count($line) < 2) return array();
+	$corridor_m = max(1000.0, (float) $corridor_m);
+	$limit = max(1, (int) $limit);
+	$samples = awtrip_route_samples($line, 25000, 40);
+	if (count($samples) === 0) return array();
+
 	$geo = $wpdb->prefix . 'aw_geo';
-	$rows = $wpdb->get_results($wpdb->prepare(
-		"SELECT g.post_id, p.post_title, g.lat, g.lng
+	$dlat = $corridor_m / 110540.0;
+
+	/* One small box per sample, ORed together, so the database only ever scans
+	   the corridor around the route instead of the whole bounding rectangle. */
+	$where = array(); $where_args = array();
+	$dist_terms = array(); $dist_args = array();
+	foreach ($samples as $s) {
+		$lat = (float) $s['latitude']; $lng = (float) $s['longitude'];
+		$cos = cos($lat * M_PI / 180); if ($cos < 0.05) $cos = 0.05;
+		$dlng = $corridor_m / (111320.0 * $cos);
+		$where[] = '(g.lat BETWEEN %f AND %f AND g.lng BETWEEN %f AND %f)';
+		$where_args[] = $lat - $dlat; $where_args[] = $lat + $dlat;
+		$where_args[] = $lng - $dlng; $where_args[] = $lng + $dlng;
+		/* Squared distance to this sample, longitude scaled by cos(lat) so both
+		   axes are comparable; LEAST of them ranks closeness to the route. */
+		$dist_terms[] = '( POW(g.lat - %f, 2) + POW((g.lng - %f) * %f, 2) )';
+		$dist_args[] = $lat; $dist_args[] = $lng; $dist_args[] = $cos;
+	}
+	$dist_sql = 'LEAST(' . implode(', ', $dist_terms) . ')';
+
+	/* Scenic tier expressed in SQL so the ORDER BY can see it. */
+	$tier_case = 'CASE'; $tier_args = array();
+	foreach (awtrip_scenic_tiers() as $slug => $tier) {
+		$tier_case .= ' WHEN t.slug = %s THEN %d';
+		$tier_args[] = (string) $slug; $tier_args[] = (int) $tier;
+	}
+	$tier_case .= ' ELSE 0 END';
+
+	/* Placeholder order follows the SQL text: tier (SELECT), distance (SELECT),
+	   corridor boxes (WHERE), then the limit. */
+	$sql = "SELECT g.post_id, p.post_title, g.lat, g.lng,
+		         MAX({$tier_case}) AS tier, {$dist_sql} AS near_d2
 		 FROM {$geo} g
 		 INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id
+		 LEFT JOIN {$wpdb->term_relationships} tr ON tr.object_id = g.post_id
+		 LEFT JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id AND tt.taxonomy='aw_type'
+		 LEFT JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
 		 WHERE p.post_type='aw_place' AND p.post_status='publish'
-		   AND g.lat BETWEEN %f AND %f AND g.lng BETWEEN %f AND %f
-		 LIMIT %d",
-		$min_lat, $max_lat, $min_lng, $max_lng, $limit
-	), ARRAY_A);
+		   AND (" . implode(' OR ', $where) . ")
+		 GROUP BY g.post_id, p.post_title, g.lat, g.lng
+		 ORDER BY tier DESC, near_d2 ASC, g.post_id ASC
+		 LIMIT %d";
+	$args = array_merge($tier_args, $dist_args, $where_args, array($limit));
+	$rows = $wpdb->get_results($wpdb->prepare($sql, $args), ARRAY_A);
 	if (empty($rows)) return array();
 	$ids = array();
 	foreach ($rows as $r) $ids[] = (int) $r['post_id'];
@@ -445,10 +494,10 @@ function awtrip_towns_near($lat, $lng, $radius_m, $limit = 80) {
 }
 
 /** Best real town to end a day in: snapped to the route near the split point. */
-function awtrip_overnight_town($split_point, $from = null, $to = null) {
+function awtrip_overnight_town($split_point, $from = null, $to = null, $timeout_s = 8) {
 	$near = $split_point;
 	if (is_array($from) && is_array($to) && isset($from['latitude'], $from['longitude'], $to['latitude'], $to['longitude'])) {
-		$line = awtrip_day_route_line(array(awtrip_get_leg($from, $to)));
+		$line = awtrip_day_route_line(array(awtrip_get_leg($from, $to, $timeout_s)));
 		if (count($line) >= 2) {
 			$p = awtrip_project_on_line($split_point, $line);
 			if (is_finite($p['pos_m'])) {
@@ -610,13 +659,24 @@ function awtrip_build_plan($input) {
 	$partial = false;
 	$budget_note = 'We returned this plan quickly to keep the page fast — a few extra suggestions may be missing while our free map service catches its breath. Refresh in a moment for the full set.';
 
+	/* Cap the whole request, not just the network calls: a shared host can reset
+	   a worker that runs too long and answer with a 503. The builder checks
+	   awtrip_time_left() between steps and hands back what it has. */
+	@set_time_limit((int) ceil(AWTRIP_PLAN_BUDGET_S) + 8);
+
 	$warnings = array();
 	$ordered = $auto ? awtrip_order_stops($start, $stops) : array_values($stops);
-	$groups  = awtrip_split_into_days($start, $ordered, $days, $max_hours);
+
+	/* Days: at least what the visitor asked for, and enough to keep every day
+	   inside the driving limit. Splitting days evenly by drive time then adding
+	   the extra days here means a long day is never quietly handed back. */
+	$days_for_drive = awtrip_min_days_for_drive($start, $ordered, $max_hours);
+	$target_days = max($days, $days_for_drive);
+	$groups  = awtrip_split_into_days($start, $ordered, $target_days, $max_hours);
 
 	/* Asked for more days than the stops give: split the longest drives at a
 	   sensible overnight point on the route so the plan matches the request. */
-	$groups = awtrip_fill_days($start, $groups, $days, $max_hours);
+	$groups = awtrip_fill_days($start, $groups, $target_days, $max_hours);
 
 	/* Where each day begins, so an overnight point can be snapped to a real town
 	   on the drive it sits on. */
@@ -631,23 +691,30 @@ function awtrip_build_plan($input) {
 			if (isset($st['kind']) && $st['kind'] === 'overnight' && trim((string) $st['name']) === '') {
 				$from = isset($group_starts[$gi]) ? $group_starts[$gi] : $start;
 				$to = (isset($groups[$gi + 1]) && count($groups[$gi + 1]) > 0) ? $groups[$gi + 1][0] : null;
-				$town = awtrip_plan_expired($started) ? null : awtrip_overnight_town($st, $from, $to);
+				/* Only name the town while there is time left; otherwise leave it
+				   as a plain overnight stop rather than wait on a slow service. */
+				$left = awtrip_time_left($started);
+				$town = ($left > 2.0) ? awtrip_overnight_town($st, $from, $to, max(2.0, min(8.0, $left - 1.0))) : null;
 				if ($town) {
 					$groups[$gi][$si]['name'] = 'Overnight in ' . $town['name'];
 					$groups[$gi][$si]['town_name'] = $town['name'];
 					$groups[$gi][$si]['town_url'] = $town['url'];
 					$groups[$gi][$si]['latitude'] = $town['latitude'];
 					$groups[$gi][$si]['longitude'] = $town['longitude'];
-				} else {
-					$rg = awtrip_reverse_geocode($st['latitude'], $st['longitude']);
+				} elseif ($left > 2.0) {
+					$rg = awtrip_reverse_geocode($st['latitude'], $st['longitude'], max(2.0, min(8.0, $left - 0.5)));
 					$groups[$gi][$si]['name'] = ($rg && !empty($rg['name'])) ? 'Overnight in ' . $rg['name'] : 'Overnight stop';
+				} else {
+					$groups[$gi][$si]['name'] = 'Overnight stop';
 				}
 			}
 		}
 	}
 
-	if (count($ordered) > 0 && count($groups) > $days) {
-		$warnings[] = 'With ' . $days . ' day' . ($days > 1 ? 's' : '') . ' and a ' . $max_hours . '-hour driving limit, some stops share a day. Try more days or a higher driving limit.';
+	/* More days were needed than asked for: say so plainly instead of silently
+	   handing back an over-long day. */
+	if ($target_days > $days) {
+		$warnings[] = 'Your ' . $max_hours . '-hour daily driving limit needs about ' . $target_days . ' day' . ($target_days > 1 ? 's' : '') . ' for this trip, so we spread it over ' . count($groups) . ' day' . (count($groups) > 1 ? 's' : '') . ' instead of ' . $days . '.';
 	}
 
 	$days_out = array();
@@ -658,10 +725,14 @@ function awtrip_build_plan($input) {
 		$day_distance = 0.0; $day_duration = 0.0;
 		for ($i = 0; $i < count($chain) - 1; $i++) {
 			/* Out of time: keep going, but with straight-line estimates so a slow
-			   routing service can never hold the request open. */
-			$leg = ($partial || awtrip_plan_expired($started))
-				? awtrip_estimate_leg($chain[$i], $chain[$i + 1])
-				: awtrip_get_leg($chain[$i], $chain[$i + 1]);
+			   routing service can never hold the request open. Each live call is
+			   capped to the time still left, so one slow leg cannot eat the lot. */
+			$left = awtrip_time_left($started);
+			if (awtrip_use_estimate($partial, $started) || $left < 2.0) {
+				$leg = awtrip_estimate_leg($chain[$i], $chain[$i + 1]);
+			} else {
+				$leg = awtrip_get_leg($chain[$i], $chain[$i + 1], max(2.0, min(8.0, $left - 0.5)));
+			}
 			if ($leg['source'] === 'estimate') $partial = true;
 			$legs[] = array(
 				'fromName' => $chain[$i]['name'], 'toName' => $chain[$i + 1]['name'],
@@ -681,14 +752,15 @@ function awtrip_build_plan($input) {
 
 		$n = count($day_stops);
 
-		/* 1. Local first: the site's own places along the day's route. One
-		   indexed bounding-box query, then keep only those near the line. */
+		/* 1. Local first: the site's own places along the day's route. A ranked
+		   corridor query, then a graceful start-skip that relaxes rather than
+		   returning an empty day. */
 		$line = awtrip_day_route_line($legs);
 		$corridor_m = awtrip_corridor_km() * 1000;
 		$picks = array();
 		if (count($line) >= 2) {
-			$candidates = awtrip_local_candidates(awtrip_line_bounds($line, $corridor_m), 400);
-			$picks = awtrip_corridor_picks($candidates, $line, $interests, $pace, $corridor_m, 4000, AWTRIP_START_SKIP_M);
+			$candidates = awtrip_corridor_candidates($line, $corridor_m, 400);
+			$picks = awtrip_corridor_picks_graceful($candidates, $line, $interests, $pace, $corridor_m, 4000, AWTRIP_START_SKIP_M);
 		}
 
 		$attractions = array();

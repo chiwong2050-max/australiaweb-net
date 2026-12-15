@@ -230,6 +230,11 @@ function awtrip_rest_plan($r) {
 	if (is_wp_error($input)) return $input;
 	if (!awtrip_rate('plan', 10, HOUR_IN_SECONDS)) return new WP_Error('rate', 'Too many plans in a short time. Please try again in a little while.', array('status' => 429));
 
+	/* Cap the whole request so a slow free service can never hold a shared-host
+	   worker open long enough to be reset into a 503. The builder and this
+	   fallback both stay inside the same budget. */
+	@set_time_limit((int) ceil(AWTRIP_PLAN_BUDGET_S) + 8);
+
 	/* The builder degrades on its own, but wrap it anyway: a hiccup in the
 	   database or a free service must never turn a plan request into a 5xx. */
 	try {

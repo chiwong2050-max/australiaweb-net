@@ -419,6 +419,24 @@ function awtrip_split_into_days($start, $ordered_stops, $days, $max_drive_hours)
 	return $groups;
 }
 
+/** Minimum number of days so every day's drive stays inside the visitor's
+    daily limit: pack the stops in order and open a new day the moment the next
+    leg would break the limit. Never fewer than one. Pure and testable, so the
+    caller can add extra days (and warn) instead of quietly overdriving day one. */
+function awtrip_min_days_for_drive($start, $ordered_stops, $max_drive_hours) {
+	$max_drive_s = max(1.0, (float) $max_drive_hours * 3600);
+	$stops = array_values((array) $ordered_stops);
+	$days = 0; $cur_s = 0.0; $prev = $start;
+	foreach ($stops as $s) {
+		$leg_s = awtrip_estimate_leg($prev, $s)['duration_s'];
+		if ($days > 0 && ($cur_s + $leg_s) > $max_drive_s) { $days++; $cur_s = 0.0; }
+		if ($days === 0) $days = 1;
+		$cur_s += $leg_s;
+		$prev = $s;
+	}
+	return max(1, $days);
+}
+
 /** Pick places for a day: pace count, first-interest filter, detour cap. */
 function awtrip_pick_attractions($pois, $interests, $pace, $max_detour_s = AWTRIP_MAX_DETOUR_S) {
 	list($min_count, $max_count) = awtrip_pace_counts($pace);
@@ -560,6 +578,18 @@ function awtrip_is_generic_name($name) {
 	return in_array($n, awtrip_generic_names(), true);
 }
 
+/* Names that are really codes rather than places: "MNP01", all-caps tokens,
+   anything with no letters, or fewer than four letters. These come out of the
+   open data as import artifacts and add nothing to a road trip. */
+function awtrip_is_junk_name($name) {
+	$n = trim((string) $name);
+	if ($n === '') return true;
+	$letters = preg_replace('/[^A-Za-z]/', '', $n);
+	if (strlen($letters) < 4) return true;
+	if (preg_match('/^[A-Z0-9][A-Z0-9 \-\/]*$/', $n)) return true;
+	return false;
+}
+
 /* A place carries real signal when it has a description, a website or wikidata. */
 function awtrip_place_richness($p) {
 	if (!is_array($p)) return 0;
@@ -570,10 +600,13 @@ function awtrip_place_richness($p) {
 	return $r;
 }
 
-/* Shared ranking for stop candidates: demote generic or unnamed names, prefer
-   scenic types, then richer places, then the interest score, then closeness to
-   the route. Deterministic. */
+/* Shared ranking for stop candidates: demote code-like and generic or unnamed
+   names, prefer scenic types, then richer places, then the interest score, then
+   closeness to the route. Deterministic. */
 function awtrip_pick_rank_cmp($a, $b) {
+	$ja = awtrip_is_junk_name(isset($a['name']) ? $a['name'] : '') ? 1 : 0;
+	$jb = awtrip_is_junk_name(isset($b['name']) ? $b['name'] : '') ? 1 : 0;
+	if ($ja !== $jb) return $ja - $jb;
 	$ga = awtrip_is_generic_name(isset($a['name']) ? $a['name'] : '') ? 1 : 0;
 	$gb = awtrip_is_generic_name(isset($b['name']) ? $b['name'] : '') ? 1 : 0;
 	if ($ga !== $gb) return $ga - $gb;
@@ -725,6 +758,28 @@ function awtrip_line_point_at($line, $pos_m) {
 	return array('latitude' => (float) $last['latitude'], 'longitude' => (float) $last['longitude']);
 }
 
+/* Points spaced along a polyline: one every ~$every_m metres, capped at $max.
+   Used to query small, indexed boxes along the route instead of one big box. */
+function awtrip_route_samples($line, $every_m = 25000, $max = 40) {
+	$out = array();
+	if (!is_array($line) || count($line) < 2) return $out;
+	$len = awtrip_line_length_m($line);
+	if ($len <= 0) {
+		$out[] = array('latitude' => (float) $line[0]['latitude'], 'longitude' => (float) $line[0]['longitude']);
+		return $out;
+	}
+	$every = max(1000.0, (float) $every_m);
+	$n = (int) ceil($len / $every);
+	if ($n < 1) $n = 1;
+	if ($n > (int) $max) $n = (int) $max;
+	$step = $len / $n;
+	for ($i = 0; $i <= $n; $i++) {
+		$p = awtrip_line_point_at($line, $i * $step);
+		if ($p) $out[] = $p;
+	}
+	return $out;
+}
+
 /* Rough there-and-back detour for a place sitting $offset_m off the route. */
 function awtrip_offset_detour_s($offset_m) {
 	$speed = (AWTRIP_FALLBACK_SPEED_KMH * 1000) / 3600;
@@ -742,6 +797,12 @@ function awtrip_time_left($started, $budget = AWTRIP_PLAN_BUDGET_S, $now = null)
 
 function awtrip_plan_expired($started, $budget = AWTRIP_PLAN_BUDGET_S, $now = null) {
 	return awtrip_time_left($started, $budget, $now) <= 0;
+}
+
+/* Whether a step should take the fast straight-line estimate instead of a live
+   route: the caller already flagged the run partial, or the budget is gone. */
+function awtrip_use_estimate($partial, $started, $budget = AWTRIP_PLAN_BUDGET_S, $now = null) {
+	return (bool) $partial || awtrip_plan_expired($started, $budget, $now);
 }
 
 /* ---------------------------------------------------------------------------
@@ -903,6 +964,21 @@ function awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $
 	if (count($cands) === 0) return array();
 	$target = min($max_count, max($min_count, count($cands)));
 	return awtrip_segment_picks($cands, $total_m, $target, 2, $min_gap_m);
+}
+
+/* Corridor picks that never come back empty because of the start-skip: if the
+   day has no stops once the near-start ones are dropped, relax the skip
+   (40 km, then 20 km, then none) before giving up. Pure. */
+function awtrip_corridor_picks_graceful($places, $line, $interests, $pace, $corridor_m, $min_gap_m = 4000, $start_skip_m = AWTRIP_START_SKIP_M) {
+	/* Strictest skip first (40 km), then relax (20 km, then none): only widen
+	   the net when the strict pass leaves the day with no stops at all. */
+	$levels = array_unique(array((int) $start_skip_m, 20000, 0));
+	rsort($levels);
+	foreach ($levels as $skip) {
+		$picks = awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $min_gap_m, $skip);
+		if (count($picks) > 0) return $picks;
+	}
+	return array();
 }
 
 /* Whether Overpass has to be asked at all for a day. Pure. */

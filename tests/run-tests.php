@@ -330,6 +330,105 @@ check( 'source: the REST plan falls back instead of erroring', false !== strpos(
 check( 'source: overnight towns come from the aw_area taxonomy', false !== strpos($http_src, "'aw_area'") );
 check( 'source: an overnight stop reads "Overnight in"', false !== strpos($http_src, "'Overnight in '") );
 
+echo "\n8) corridor candidates, junk names, day split and the hard budget (2026-12-15)\n";
+
+/* 8a. Melbourne to Sydney fixture: the corridor query still finds good stops
+   past the old unordered first-400 cut-off, keeps three or more a day, and
+   drops anything within 40 km of Melbourne. */
+$along = function ($a, $b, $km) {
+	$len = awtrip_straight_line_m($a, $b);
+	$f = ($len > 0) ? ($km * 1000.0) / $len : 0.0;
+	return array(
+		'latitude'  => $a['latitude']  + $f * ($b['latitude']  - $a['latitude']),
+		'longitude' => $a['longitude'] + $f * ($b['longitude'] - $a['longitude']),
+	);
+};
+$mid = array('name' => 'Halfway', 'latitude' => $mel['latitude'] + ($syd['latitude'] - $mel['latitude']) / 2,
+	'longitude' => $mel['longitude'] + ($syd['longitude'] - $mel['longitude']) / 2);
+$day1_line = array(
+	array('latitude' => $mel['latitude'], 'longitude' => $mel['longitude']),
+	array('latitude' => $mid['latitude'], 'longitude' => $mid['longitude']),
+);
+$day2_line = array(
+	array('latitude' => $mid['latitude'], 'longitude' => $mid['longitude']),
+	array('latitude' => $syd['latitude'], 'longitude' => $syd['longitude']),
+);
+$day1_cands = array();
+foreach ( array(
+	array('Melbourne Museum', 10,  'museum-gallery'),
+	array('Mount Fraser',    120,  'mountain-peak'),
+	array('Sheoak Hill',     230,  'lookout'),
+	array('Mount Barambogie', 330, 'mountain-peak'),
+) as $row ) {
+	$p = $along( $mel, $mid, $row[1] );
+	$day1_cands[] = array('name' => $row[0], 'latitude' => $p['latitude'], 'longitude' => $p['longitude'], 'type_slug' => $row[2]);
+}
+$day2_cands = array();
+foreach ( array(
+	array('Gundagai Lookout', 60, 'lookout'),
+	array('Mullengandra State Conservation Area', 190, 'nature-reserve'),
+	array('Holbrook Lagoon', 320, 'nature-reserve'),
+) as $row ) {
+	$p = $along( $mid, $syd, $row[1] );
+	$day2_cands[] = array('name' => $row[0], 'latitude' => $p['latitude'], 'longitude' => $p['longitude'], 'type_slug' => $row[2]);
+}
+$day1_picks = awtrip_corridor_picks_graceful( $day1_cands, $day1_line, array(), 'normal', 15000, 4000, AWTRIP_START_SKIP_M );
+$day2_picks = awtrip_corridor_picks_graceful( $day2_cands, $day2_line, array(), 'normal', 15000, 4000, AWTRIP_START_SKIP_M );
+$day1_names = array_map( function ($p) { return $p['name']; }, $day1_picks );
+$day2_names = array_map( function ($p) { return $p['name']; }, $day2_picks );
+check( 'corridor: day 1 of Melbourne to Sydney keeps three or more stops', count($day1_picks) >= 3, 'got ' . count($day1_picks) . ' (' . implode(',', $day1_names) . ')' );
+check( 'corridor: day 2 of Melbourne to Sydney keeps three or more stops', count($day2_picks) >= 3, 'got ' . count($day2_picks) . ' (' . implode(',', $day2_names) . ')' );
+$near_start = 0;
+foreach ( $day1_picks as $p ) { if ( awtrip_straight_line_m($mel, $p) < AWTRIP_START_SKIP_M ) $near_start++; }
+check( 'corridor: nothing is kept within 40 km of Melbourne', 0 === $near_start, 'got ' . $near_start . ' near-start stops' );
+check( 'corridor: the good stop past the old cut-off survives', in_array('Mount Fraser', $day1_names, true), 'got ' . implode(',', $day1_names) );
+
+/* 8b. Unordered-LIMIT regression: the bounding-box query with no ORDER BY is
+   gone, and the ranked corridor query orders before it limits. */
+check( 'ordered limit: the unordered bounding-box query is gone', false === strpos($http_src, 'function awtrip_local_candidates(') );
+check( 'ordered limit: the corridor candidate query exists', false !== strpos($http_src, 'function awtrip_corridor_candidates(') );
+$ord_pos = strpos($http_src, 'ORDER BY tier DESC, near_d2 ASC');
+$lim_pos = strpos($http_src, 'LIMIT %d');
+check( 'ordered limit: candidates are ordered before they are limited', false !== $ord_pos && false !== $lim_pos && $ord_pos < $lim_pos, 'no ORDER BY before LIMIT' );
+check( 'ordered limit: the day loop reads the ranked corridor query', false !== strpos($http_src, 'awtrip_corridor_candidates($line, $corridor_m, 400)') );
+
+/* 8c. Junk names (import codes, all-caps tokens, no letters, too few letters)
+   are demoted behind real place names. */
+check( 'junk: "MNP01" is a code, not a place', true === awtrip_is_junk_name('MNP01') );
+check( 'junk: an all-caps alphanumeric is junk', true === awtrip_is_junk_name('NP 12 A') );
+check( 'junk: a name with no letters is junk', true === awtrip_is_junk_name('1234') );
+check( 'junk: fewer than four letters is junk', true === awtrip_is_junk_name('Mt A') );
+check( 'junk: an empty name is junk', true === awtrip_is_junk_name('') );
+check( 'junk: a real place name is not junk', false === awtrip_is_junk_name('Mount Fraser') );
+$junk_place = array('name' => 'MNP01', 'type_slug' => 'lookout', 'desc' => 'x', 'website' => 'y', 'wikidata' => 'z', 'score' => 9, 'dist_m' => 0, 'pos_m' => 0);
+$real_place = array('name' => 'Cape Lookout', 'type_slug' => 'lookout', 'desc' => '', 'website' => '', 'wikidata' => '', 'score' => 0, 'dist_m' => 0, 'pos_m' => 1000);
+check( 'junk: a named place outranks a code-like one', awtrip_pick_rank_cmp($real_place, $junk_place) < 0, 'the code sorts first' );
+$junk_pick = awtrip_spread_picks(array($junk_place, $real_place), 1, 0);
+check( 'junk: the picker prefers a real name over a code', 'Cape Lookout' === $junk_pick[0]['name'], 'got ' . $junk_pick[0]['name'] );
+
+/* 8d. Daily-limit split: a long drive at a low limit needs more than one day,
+   a short one still fits in a single day. */
+$long_stops = array();
+foreach ( array(200, 400, 600) as $km ) {
+	$p = $along( $mel, $syd, $km );
+	$long_stops[] = array('name' => 'Stop ' . $km, 'latitude' => $p['latitude'], 'longitude' => $p['longitude']);
+}
+$min_days = awtrip_min_days_for_drive( $mel, $long_stops, 4 );
+check( 'split: a long drive at 4 hours a day needs more than one day', $min_days >= 2, 'got ' . $min_days );
+$close_stop = array('name' => 'Close by', 'latitude' => -37.9, 'longitude' => 145.0);
+check( 'split: a short drive still fits in one day', 1 === awtrip_min_days_for_drive($mel, array($close_stop), 4), 'got ' . awtrip_min_days_for_drive($mel, array($close_stop), 4) );
+
+/* 8e. Hard time budget: the whole request is capped, live legs are capped and
+   skipped when the budget is nearly gone, and the partial plan is returned. */
+check( 'budget: the builder caps the whole request with set_time_limit', false !== strpos($http_src, '@set_time_limit((int) ceil(AWTRIP_PLAN_BUDGET_S) + 8)') );
+check( 'budget: the REST handler also caps the request', false !== strpos($rest_src, '@set_time_limit((int) ceil(AWTRIP_PLAN_BUDGET_S) + 8)') );
+check( 'budget: live legs are skipped when the budget is nearly gone', false !== strpos($http_src, 'awtrip_use_estimate($partial, $started)') );
+check( 'budget: live route calls get a capped timeout', false !== strpos($http_src, 'awtrip_get_leg($chain[$i], $chain[$i + 1], max(2.0, min(8.0, $left - 0.5)))') );
+$budget_now = microtime(true);
+check( 'budget: a fresh step does not force an estimate', false === awtrip_use_estimate(false, $budget_now) );
+check( 'budget: an expired step forces an estimate', true === awtrip_use_estimate(false, $budget_now - 13.0) );
+check( 'budget: a partial plan forces an estimate', true === awtrip_use_estimate(true, $budget_now) );
+
 echo "\n" . str_repeat( '-', 60 ) . "\n";
 echo "PASS $pass  FAIL $fail\n";
 if ( $fail ) {
