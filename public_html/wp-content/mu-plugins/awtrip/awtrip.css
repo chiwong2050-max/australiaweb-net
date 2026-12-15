@@ -112,6 +112,9 @@
 .awtrip-att-name{font-weight:700;display:block}
 .awtrip-att-why{color:var(--awmuted);font-size:.88em}
 .awtrip-attractions .awtrip-link{margin-left:8px;font-size:.88em}
+.awtrip-attractions a.awtrip-att-name{text-decoration:none}
+.awtrip-attractions a.awtrip-att-name:hover,.awtrip-attractions a.awtrip-att-name:focus{text-decoration:underline}
+.awtrip-att-cat{display:inline-block;background:var(--awline);color:var(--awmuted);border-radius:5px;padding:0 6px;font-size:.78em;margin:2px 0}
 
 /* edit controls */
 .awtrip-edit{margin-top:1em;border-top:1px dashed var(--awline);padding-top:.8em}

@@ -216,7 +216,12 @@
 			if ((d.attractions || []).length) {
 				h += '<h3>Suggested stops along the way</h3><ul class="awtrip-attractions">';
 				d.attractions.forEach(function (a) {
-					h += '<li><span class="awtrip-att-name">' + esc(a.name) + '</span><span class="awtrip-att-why">' + esc(a.reason) +
+					var name = a.url
+						? '<a class="awtrip-att-name" href="' + esc(a.url) + '">' + esc(a.name) + '</a>'
+						: '<span class="awtrip-att-name">' + esc(a.name) + '</span>';
+					h += '<li>' + name +
+						(a.category ? '<span class="awtrip-att-cat">' + esc(a.category) + '</span>' : '') +
+						'<span class="awtrip-att-why">' + esc(a.reason) +
 						(a.detour_s != null ? ' · about ' + Math.round(a.detour_s / 60) + ' min detour' : '') + '</span></li>';
 				});
 				h += '</ul>';

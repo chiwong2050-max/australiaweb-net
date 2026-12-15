@@ -385,7 +385,12 @@ function awtrip_v_plan() {
 					<ul class="awtrip-attractions">
 						<?php foreach ($d['attractions'] as $a) : ?>
 							<li>
-								<span class="awtrip-att-name"><?php echo esc_html($a['name']); ?></span>
+								<?php if (!empty($a['url'])) : ?>
+									<a class="awtrip-att-name" href="<?php echo esc_url($a['url']); ?>"><?php echo esc_html($a['name']); ?></a>
+								<?php else : ?>
+									<span class="awtrip-att-name"><?php echo esc_html($a['name']); ?></span>
+								<?php endif; ?>
+								<?php if (!empty($a['category'])) : ?><span class="awtrip-att-cat"><?php echo esc_html($a['category']); ?></span><?php endif; ?>
 								<span class="awtrip-att-why"><?php echo esc_html($a['reason']); ?><?php if (isset($a['detour_s'])) echo ' · ' . esc_html(sprintf(awui('about %d min detour'), (int) round($a['detour_s'] / 60))); ?></span>
 								<?php if (!empty($a['osm_id'])) : ?><a class="awtrip-link" href="https://www.openstreetmap.org/<?php echo esc_attr($a['osm_id']); ?>" target="_blank" rel="noreferrer noopener"><?php awui_e('Map'); ?></a><?php endif; ?>
 							</li>

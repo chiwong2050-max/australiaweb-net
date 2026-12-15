@@ -149,6 +149,84 @@ foreach ( array( 'better-auth', 'ANYTHING_', 'NEXT_PUBLIC_CREATE_', '@neondataba
 }
 check( 'trip: no secrets or keys in the alotted files', 0 === preg_match( '/(sk_live|sk_test|Bearer\s+[A-Za-z0-9])/', $tp_all ), 'a key-like string appeared' );
 
+echo "\n6) smarter stop suggestions (corridor, interests, spread, fallback, links)\n";
+require_once $ROOT . '/public_html/wp-content/mu-plugins/awtrip/awtrip-lib.php';
+
+/* A straight north-to-south route to measure places against. */
+$line = array(
+	array('latitude' => -33.0, 'longitude' => 151.0),
+	array('latitude' => -34.0, 'longitude' => 151.0),
+);
+$on_line = array('name' => 'On the line', 'latitude' => -33.05, 'longitude' => 151.00, 'type_slug' => 'lookout');
+$near    = array('name' => 'Nearby',      'latitude' => -33.50, 'longitude' => 151.02, 'type_slug' => 'beach');
+$far     = array('name' => 'Far away',    'latitude' => -33.50, 'longitude' => 151.50, 'type_slug' => 'beach');
+
+check( 'corridor: a place on the line reads ~zero distance', awtrip_route_distance_m($on_line, $line) < 50, 'got ' . awtrip_route_distance_m($on_line, $line) );
+check( 'corridor: a place well off the route reads far', awtrip_route_distance_m($far, $line) > 15000, 'got ' . awtrip_route_distance_m($far, $line) );
+$picks = awtrip_corridor_picks(array($on_line, $near, $far), $line, array(), 'normal', 15000);
+$pnames = array_map(function ($p) { return $p['name']; }, $picks);
+check( 'corridor: only places inside 15 km are kept', in_array('On the line', $pnames, true) && !in_array('Far away', $pnames, true), 'got ' . implode(',', $pnames) );
+check( 'corridor: picks are ordered along the route', count($picks) > 1 && $picks[0]['pos_m'] <= $picks[count($picks) - 1]['pos_m'], 'not ordered' );
+
+/* A place near the day's start or finish is preferred (overnight towns). */
+$mid  = array('name' => 'Mid',  'latitude' => -33.50, 'longitude' => 151.0, 'type_slug' => 'attraction');
+$endz = array('name' => 'End',  'latitude' => -33.95, 'longitude' => 151.0, 'type_slug' => 'attraction');
+check( 'corridor: the route length is measured', awtrip_line_length_m($line) > 100000, 'got ' . awtrip_line_length_m($line) );
+$end_picks = awtrip_corridor_picks(array($mid, $endz), $line, array(), 'relaxed', 15000);
+$scores = array();
+foreach ($end_picks as $p) { $scores[$p['name']] = $p['score']; }
+check( 'corridor: a place near the finish is preferred', isset($scores['End'], $scores['Mid']) && $scores['End'] > $scores['Mid'], 'scores ' . json_encode($scores) );
+
+/* Visitor interests -> aw_type terms. */
+$terms = awtrip_interest_terms();
+check( 'interests: Beaches maps to the beach term', array('beach') === $terms['Beaches'], 'wrong map' );
+check( 'interests: Nature maps to the four nature terms', array('national-park', 'nature-reserve', 'waterfall', 'mountain-peak') === $terms['Nature'], 'wrong map' );
+check( 'interests: a first-interest match scores 2', 2 === awtrip_interest_score('national-park', array('Nature')), 'wrong score' );
+check( 'interests: a later-interest match scores 1', 1 === awtrip_interest_score('national-park', array('Beaches', 'Nature')), 'wrong score' );
+check( 'interests: no match scores 0', 0 === awtrip_interest_score('national-park', array('Beaches')), 'wrong score' );
+
+/* Spreading: clustered picks are dropped and the result spreads out. */
+$spread_in = array(
+	array('name' => 'A', 'pos_m' => 0,     'dist_m' => 0, 'score' => 0),
+	array('name' => 'B', 'pos_m' => 1000,  'dist_m' => 0, 'score' => 0),
+	array('name' => 'C', 'pos_m' => 5000,  'dist_m' => 0, 'score' => 0),
+	array('name' => 'D', 'pos_m' => 9000,  'dist_m' => 0, 'score' => 0),
+	array('name' => 'E', 'pos_m' => 20000, 'dist_m' => 0, 'score' => 0),
+);
+$spread = awtrip_spread_picks($spread_in, 3, 4000);
+$snames = array_map(function ($p) { return $p['name']; }, $spread);
+check( 'spread: picks avoid clusters along the route', array('A', 'C', 'D') === $snames, 'got ' . implode(',', $snames) );
+
+/* Overpass fallback decision. */
+check( 'fallback: too few local picks asks Overpass', true === awtrip_needs_places_fallback(1, false, false), 'should be true' );
+check( 'fallback: two local picks can stand alone', false === awtrip_needs_places_fallback(2, false, false), 'should be false' );
+check( 'fallback: a meal is asked from Overpass', true === awtrip_needs_places_fallback(5, true, false), 'should be true' );
+check( 'fallback: fuel is asked from Overpass', true === awtrip_needs_places_fallback(5, false, true), 'should be true' );
+
+/* Backoff timing for a busy public server. */
+check( 'backoff: 429/502/503/504 count as busy', awtrip_overpass_is_busy(429) && awtrip_overpass_is_busy(502) && awtrip_overpass_is_busy(503) && awtrip_overpass_is_busy(504) && !awtrip_overpass_is_busy(200), 'wrong busy set' );
+check( 'backoff: delays are 1 s then 3 s', array(1, 3) === awtrip_overpass_retry_delays(), 'wrong delays' );
+check( 'backoff: first wait is 1 s', 1 === awtrip_backoff_seconds(0), 'wrong wait' );
+check( 'backoff: second wait is 3 s', 3 === awtrip_backoff_seconds(1), 'wrong wait' );
+check( 'backoff: honours Retry-After', 5 === awtrip_backoff_seconds(0, 5), 'wrong wait' );
+check( 'backoff: caps a huge Retry-After at 10 s', 10 === awtrip_backoff_seconds(0, 99), 'wrong cap' );
+
+/* Place-page link building. */
+check( 'links: place page path matches the site pattern', '/places/nsw/burragula-lookout-north-harbour/' === awtrip_place_path('nsw', 'burragula-lookout-north-harbour'), 'wrong path' );
+check( 'links: a path needs both parts', '' === awtrip_place_path('', 'x'), 'should be empty' );
+check( 'links: category label is human readable', 'National park' === awtrip_type_label('national-park'), 'wrong label' );
+check( 'links: category maps to a planner kind', 'waterfall' === awtrip_place_kind('waterfall') && 'zoo' === awtrip_place_kind('zoo-wildlife'), 'wrong kind' );
+
+/* Day count: a long drive is split to match the days requested. */
+$mel = array('name' => 'Melbourne', 'latitude' => -37.8136, 'longitude' => 144.9631);
+$syd = array('name' => 'Sydney', 'latitude' => -33.8688, 'longitude' => 151.2093);
+$filled = awtrip_fill_days($mel, array(array($syd)), 2, 4);
+check( 'days: a long drive asked as two days gives two days', 2 === count($filled), 'got ' . count($filled) );
+check( 'days: the split happens at an overnight point', isset($filled[0][0]['kind']) && 'overnight' === $filled[0][0]['kind'], 'no overnight waypoint' );
+$short = array('name' => 'Nearby', 'latitude' => -33.9, 'longitude' => 151.2);
+$not_filled = awtrip_fill_days($syd, array(array($short)), 3, 4);
+check( 'days: a short drive is not split just to reach the day count', 1 === count($not_filled), 'got ' . count($not_filled) );
+
 echo "\n" . str_repeat( '-', 60 ) . "\n";
 echo "PASS $pass  FAIL $fail\n";
 if ( $fail ) {

@@ -21,6 +21,12 @@ function awtrip_ua()            { return awtrip_opt('user_agent', 'AW-TripPlanne
 function awtrip_default_country(){ return awtrip_opt('default_country', 'au'); }
 function awtrip_default_drive() { return (int) awtrip_opt('default_max_drive', 4); }
 function awtrip_cache_ttl_days(){ return max(1, (int) awtrip_opt('cache_ttl_days', 14)); }
+/* How wide the local search corridor is around each day's route (km). */
+function awtrip_corridor_km()  { return max(1, min(50, (int) awtrip_opt('corridor_km', 15))); }
+/* How long a good Overpass reply is kept before it is asked again (days). */
+function awtrip_overpass_cache_days() { return max(1, (int) awtrip_opt('overpass_cache_days', 60)); }
+/* Off by default; when on, a low-priority WP-Cron job pre-caches a few routes. */
+function awtrip_warmup_on()    { return (bool) awtrip_opt('warmup_on', 0); }
 
 /* ---------------------------------------------------------------------------
    Tables: created once with dbDelta, then left alone.
@@ -318,14 +324,82 @@ function awtrip_list_towns($country, $state) {
 }
 
 /* ---------------------------------------------------------------------------
-   Overpass: points of interest near a point (overpass.ts). 14-day cache.
+   Local places: search the site's own aw_place posts via the indexed aw_geo
+   table. One bounded, limited query per day keeps a busy server happy.
+--------------------------------------------------------------------------- */
+function awtrip_place_types($ids) {
+	$map = array();
+	$ids = array_values(array_filter(array_map('intval', (array) $ids)));
+	if (empty($ids)) return $map;
+	$terms = wp_get_object_terms($ids, 'aw_type', array('fields' => 'all_with_object_id'));
+	if (is_wp_error($terms)) return $map;
+	foreach ($terms as $t) {
+		$oid = (int) $t->object_id;
+		if (!isset($map[$oid])) $map[$oid] = $t->slug;
+	}
+	return $map;
+}
+
+/** Published aw_place posts with coordinates inside a bounding box. */
+function awtrip_local_candidates($bounds, $limit = 400) {
+	global $wpdb;
+	list($min_lat, $min_lng, $max_lat, $max_lng) = $bounds;
+	$geo = $wpdb->prefix . 'aw_geo';
+	$rows = $wpdb->get_results($wpdb->prepare(
+		"SELECT g.post_id, p.post_title, g.lat, g.lng
+		 FROM {$geo} g
+		 INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id
+		 WHERE p.post_type='aw_place' AND p.post_status='publish'
+		   AND g.lat BETWEEN %f AND %f AND g.lng BETWEEN %f AND %f
+		 LIMIT %d",
+		$min_lat, $max_lat, $min_lng, $max_lng, $limit
+	), ARRAY_A);
+	if (empty($rows)) return array();
+	$ids = array();
+	foreach ($rows as $r) $ids[] = (int) $r['post_id'];
+	$types = awtrip_place_types($ids);
+	$out = array();
+	foreach ($rows as $r) {
+		$id = (int) $r['post_id'];
+		$name = (string) $r['post_title'];
+		if (trim($name) === '') continue;
+		$slug = isset($types[$id]) ? $types[$id] : '';
+		$out[] = array(
+			'id' => $id, 'name' => $name,
+			'latitude' => (float) $r['lat'], 'longitude' => (float) $r['lng'],
+			'type_slug' => $slug, 'kind' => awtrip_place_kind($slug),
+			'category' => awtrip_type_label($slug), 'reason' => awtrip_place_reason($slug),
+		);
+	}
+	return $out;
+}
+
+/** Permanent link to an aw_place post page (state slug + post name fallback). */
+function awtrip_place_link_by_id($id) {
+	$id = (int) $id;
+	if ($id <= 0) return '';
+	$link = get_permalink($id);
+	if (is_string($link) && $link !== '') return $link;
+	$post = get_post($id);
+	if (!$post) return '';
+	$state = '';
+	$terms = wp_get_post_terms($id, 'aw_state', array('fields' => 'slugs'));
+	if (!is_wp_error($terms) && !empty($terms)) $state = $terms[0];
+	return awtrip_place_path($state, $post->post_name);
+}
+
+/* ---------------------------------------------------------------------------
+   Overpass: points of interest near a point (overpass.ts). Long cache, short
+   failure cache, and it is only called as a fallback. Answers with a "busy"
+   flag so the caller can say so kindly.
 --------------------------------------------------------------------------- */
 function awtrip_find_pois_near($lat, $lng, $radius_m) {
 	global $wpdb;
 	$t = $wpdb->prefix . 'awtrip_places_cache';
 	$df = $radius_m / 111000;
-	$days = awtrip_cache_ttl_days();
+	$days = awtrip_overpass_cache_days();
 
+	/* 1. Fresh cache from an earlier Overpass reply (kept for a long time). */
 	$fresh = $wpdb->get_results($wpdb->prepare(
 		"SELECT name, kind, latitude, longitude, osm_id, tags FROM {$t}
 		 WHERE latitude BETWEEN %f AND %f AND longitude BETWEEN %f AND %f
@@ -333,23 +407,33 @@ function awtrip_find_pois_near($lat, $lng, $radius_m) {
 		   AND fetched_at > DATE_SUB(NOW(), INTERVAL %d DAY) LIMIT 60",
 		$lat - $df, $lat + $df, $lng - $df, $lng + $df, $days
 	), ARRAY_A);
-	if (count($fresh) >= 5) return array('pois' => awtrip_pois_from_rows($fresh, $lat, $lng), 'stale' => false);
+	if (count($fresh) >= 5) return array('pois' => awtrip_pois_from_rows($fresh, $lat, $lng), 'stale' => false, 'busy' => false);
 
+	/* 2. A recent failure: do not hammer a busy server. */
+	$bkey = 'awtrip_op_busy_' . md5(round($lat, 2) . ',' . round($lng, 2));
+	if (get_transient($bkey)) return array('pois' => awtrip_pois_from_rows(awtrip_stale_pois($lat, $lng, $df), $lat, $lng), 'stale' => true, 'busy' => true);
+
+	/* 3. Ask Overpass (with backoff). */
 	$pois = awtrip_overpass_fetch($lat, $lng, $radius_m);
 	if ($pois !== null) {
 		foreach (array_slice($pois, 0, 40) as $p) {
 			awtrip_cache_place($p['name'], $p['kind'], $p['latitude'], $p['longitude'], null, null, $p['osm_id'], $p['tags']);
 		}
-		return array('pois' => $pois, 'stale' => false);
+		return array('pois' => $pois, 'stale' => false, 'busy' => false);
 	}
 
-	/* Overpass busy: stale cache is better than nothing. */
-	$stale = $wpdb->get_results($wpdb->prepare(
-		"SELECT name, kind, latitude, longitude, osm_id, tags FROM {$t}
+	/* 4. Busy: remember briefly, then fall back to what we already have. */
+	set_transient($bkey, 1, 10 * MINUTE_IN_SECONDS);
+	return array('pois' => awtrip_pois_from_rows(awtrip_stale_pois($lat, $lng, $df), $lat, $lng), 'stale' => true, 'busy' => true);
+}
+
+function awtrip_stale_pois($lat, $lng, $df) {
+	global $wpdb;
+	return $wpdb->get_results($wpdb->prepare(
+		"SELECT name, kind, latitude, longitude, osm_id, tags FROM {$wpdb->prefix}awtrip_places_cache
 		 WHERE latitude BETWEEN %f AND %f AND longitude BETWEEN %f AND %f LIMIT 40",
 		$lat - $df, $lat + $df, $lng - $df, $lng + $df
 	), ARRAY_A);
-	return array('pois' => awtrip_pois_from_rows($stale, $lat, $lng), 'stale' => true);
 }
 
 function awtrip_pois_from_rows($rows, $lat, $lng) {
@@ -389,18 +473,42 @@ function awtrip_overpass_fetch($lat, $lng, $radius_m) {
 	return $out;
 }
 
-/** One Overpass request at a time, 1/second. Returns elements or null. */
+/** One Overpass request at a time, 1/second. Returns elements or null.
+    Retries a couple of times with exponential backoff when the public server
+    says it is busy (429/502/503/504), honouring Retry-After, inside a ~15 s
+    budget so a visitor is never left waiting. */
 function awtrip_overpass_query($query) {
-	awtrip_throttle('overpass', 1.0);
-	$res = wp_remote_post(awtrip_overpass_base(), array(
-		'timeout' => 12,
-		'headers' => array('Content-Type' => 'application/x-www-form-urlencoded', 'User-Agent' => awtrip_ua()),
-		'body' => array('data' => $query),
-	));
-	if (is_wp_error($res) || wp_remote_retrieve_response_code($res) !== 200) return null;
-	$data = json_decode(wp_remote_retrieve_body($res), true);
-	if (!is_array($data) || !isset($data['elements'])) return null;
-	return $data['elements'];
+	$delays = awtrip_overpass_retry_delays();
+	$max_tries = count($delays) + 1;
+	$budget_s = 15.0;
+	$started = microtime(true);
+	$attempt = 0;
+	while ($attempt < $max_tries) {
+		$left = $budget_s - (microtime(true) - $started);
+		if ($left < 1) break;
+		awtrip_throttle('overpass', 1.0);
+		$res = wp_remote_post(awtrip_overpass_base(), array(
+			'timeout' => (int) max(2, min(8, $left)),
+			'headers' => array('Content-Type' => 'application/x-www-form-urlencoded', 'User-Agent' => awtrip_ua()),
+			'body' => array('data' => $query),
+		));
+		$retry_after = 0;
+		if (!is_wp_error($res)) {
+			$code = (int) wp_remote_retrieve_response_code($res);
+			if ($code === 200) {
+				$data = json_decode(wp_remote_retrieve_body($res), true);
+				return (is_array($data) && isset($data['elements'])) ? $data['elements'] : null;
+			}
+			if (!awtrip_overpass_is_busy($code)) return null; // hard failure, do not retry
+			$retry_after = (int) wp_remote_retrieve_header($res, 'retry-after');
+		}
+		if ($attempt >= count($delays)) break;
+		$wait = awtrip_backoff_seconds($attempt, $retry_after);
+		if ((microtime(true) - $started) + $wait > $budget_s) break;
+		sleep($wait);
+		$attempt++;
+	}
+	return null;
 }
 
 function awtrip_place_row($r) {
@@ -429,6 +537,18 @@ function awtrip_build_plan($input) {
 	$ordered = $auto ? awtrip_order_stops($start, $stops) : array_values($stops);
 	$groups  = awtrip_split_into_days($start, $ordered, $days, $max_hours);
 
+	/* Asked for more days than the stops give: split the longest drives at a
+	   sensible overnight point on the route so the plan matches the request. */
+	$groups = awtrip_fill_days($start, $groups, $days, $max_hours);
+	foreach ($groups as $gi => $g) {
+		foreach ($g as $si => $st) {
+			if (isset($st['kind']) && $st['kind'] === 'overnight' && trim((string) $st['name']) === '') {
+				$rg = awtrip_reverse_geocode($st['latitude'], $st['longitude']);
+				$groups[$gi][$si]['name'] = ($rg && !empty($rg['name'])) ? $rg['name'] : 'Overnight stop';
+			}
+		}
+	}
+
 	if (count($ordered) > 0 && count($groups) > $days) {
 		$warnings[] = 'With ' . $days . ' day' . ($days > 1 ? 's' : '') . ' and a ' . $max_hours . '-hour driving limit, some stops share a day. Try more days or a higher driving limit.';
 	}
@@ -456,32 +576,67 @@ function awtrip_build_plan($input) {
 		}
 
 		$n = count($day_stops);
-		if ($n > 0) {
-			$sum_lat = 0.0; $sum_lng = 0.0;
-			foreach ($day_stops as $s) { $sum_lat += $s['latitude']; $sum_lng += $s['longitude']; }
-			$mid_lat = $sum_lat / $n; $mid_lng = $sum_lng / $n;
-		} else { $mid_lat = $prev['latitude']; $mid_lng = $prev['longitude']; }
 
-		$found = awtrip_find_pois_near($mid_lat, $mid_lng, 12000);
-		if (!empty($found['stale'])) $warnings[] = 'Some place suggestions may be out of date (the places service was busy).';
-		$pois = $found['pois'];
+		/* 1. Local first: the site's own places along the day's route. One
+		   indexed bounding-box query, then keep only those near the line. */
+		$line = awtrip_day_route_line($legs);
+		$corridor_m = awtrip_corridor_km() * 1000;
+		$picks = array();
+		if (count($line) >= 2) {
+			$candidates = awtrip_local_candidates(awtrip_line_bounds($line, $corridor_m), 400);
+			$picks = awtrip_corridor_picks($candidates, $line, $interests, $pace, $corridor_m);
+		}
 
 		$attractions = array();
-		foreach (awtrip_pick_attractions($pois, $interests, $pace) as $p) {
-			$attractions[] = array('name' => $p['name'], 'kind' => $p['kind'], 'latitude' => $p['latitude'],
-				'longitude' => $p['longitude'], 'osm_id' => $p['osm_id'], 'reason' => awtrip_reason_for($p['tags']),
-				'detour_s' => isset($p['detour_s']) ? $p['detour_s'] : null);
+		foreach ($picks as $p) {
+			$attractions[] = array(
+				'name' => $p['name'], 'kind' => $p['kind'],
+				'latitude' => $p['latitude'], 'longitude' => $p['longitude'],
+				'type_slug' => isset($p['type_slug']) ? $p['type_slug'] : '',
+				'category' => isset($p['category']) ? $p['category'] : '',
+				'url' => awtrip_place_link_by_id(isset($p['id']) ? $p['id'] : 0),
+				'osm_id' => null,
+				'reason' => isset($p['reason']) ? $p['reason'] : '',
+				'detour_s' => isset($p['detour_s']) ? $p['detour_s'] : null,
+			);
 		}
 
+		/* A representative point on the route, for any Overpass fallback. */
+		$mid_lat = $prev['latitude']; $mid_lng = $prev['longitude'];
+		if (count($line) >= 2) { $mp = $line[(int) floor(count($line) / 2)]; $mid_lat = $mp['latitude']; $mid_lng = $mp['longitude']; }
+
+		/* 2. Overpass only as a fallback: too few local picks, or food/fuel. */
 		$meals = array(); $fuel = array();
 		$breaks = awtrip_needs_breaks($day_duration);
-		if ($breaks['meal']) {
-			$cafes = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'cafe'; })));
-			if (!empty($cafes)) $meals[] = awtrip_plan_item($cafes[0]);
+		$busy = false;
+		if (awtrip_needs_places_fallback(count($picks), $breaks['meal'], $breaks['fuel'])) {
+			$found = awtrip_find_pois_near($mid_lat, $mid_lng, 12000);
+			$pois = $found['pois'];
+			$busy = !empty($found['busy']);
+			if (!$busy && count($picks) < 2) {
+				foreach (awtrip_pick_attractions($pois, $interests, $pace) as $p) {
+					$attractions[] = array('name' => $p['name'], 'kind' => $p['kind'],
+						'latitude' => $p['latitude'], 'longitude' => $p['longitude'],
+						'type_slug' => '', 'category' => '', 'url' => '', 'osm_id' => $p['osm_id'],
+						'reason' => awtrip_reason_for($p['tags']),
+						'detour_s' => isset($p['detour_s']) ? $p['detour_s'] : null);
+				}
+			}
+			if ($breaks['meal']) {
+				$cafes = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'cafe'; })));
+				if (!empty($cafes)) $meals[] = awtrip_plan_item($cafes[0]);
+			}
+			if ($breaks['fuel']) {
+				$fuels = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'fuel'; })));
+				if (!empty($fuels)) $fuel[] = awtrip_plan_item($fuels[0]);
+			}
 		}
-		if ($breaks['fuel']) {
-			$fuels = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'fuel'; })));
-			if (!empty($fuels)) $fuel[] = awtrip_plan_item($fuels[0]);
+
+		/* 3. Kind messages only: busy + local picks, or genuinely nothing. */
+		if ($busy && count($picks) > 0) {
+			$warnings[] = 'The places service is busy, showing local picks from Australia Web.';
+		} elseif (count($attractions) === 0 && empty($meals) && empty($fuel)) {
+			$warnings[] = 'We could not find stop suggestions for this day yet — please try again shortly.';
 		}
 
 		$days_out[] = array(
@@ -660,4 +815,55 @@ function awtrip_find_place_page($name) {
 function awtrip_place_link($name) {
 	$p = awtrip_find_place_page($name);
 	return $p ? get_permalink($p) : '';
+}
+
+/* ---------------------------------------------------------------------------
+   Optional warm-up (off by default). A low-priority WP-Cron job that
+   pre-caches a few popular routes in the OSRM route cache so real visitors
+   get a fast plan. $0, load-aware, bounded by a timeout, and only scheduled
+   while awtrip_warmup_on is switched on.
+--------------------------------------------------------------------------- */
+function awtrip_warmup_routes() {
+	return array(
+		array('Melbourne', 'Victoria', 'Sydney', 'New South Wales'),
+		array('Sydney', 'New South Wales', 'Brisbane', 'Queensland'),
+		array('Melbourne', 'Victoria', 'Adelaide', 'South Australia'),
+	);
+}
+
+add_action('init', function () {
+	if (!awtrip_warmup_on()) {
+		$ts = wp_next_scheduled('awtrip_warmup');
+		if ($ts) wp_unschedule_event($ts, 'awtrip_warmup');
+		return;
+	}
+	if (!wp_next_scheduled('awtrip_warmup')) wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', 'awtrip_warmup');
+}, 30);
+
+add_action('awtrip_warmup', 'awtrip_warmup_run');
+
+function awtrip_warmup_run() {
+	if (!awtrip_warmup_on()) return;
+	/* Only when the server is quiet, so visitors never feel it. */
+	if (function_exists('sys_getloadavg')) {
+		$la = sys_getloadavg();
+		if (is_array($la) && isset($la[0]) && $la[0] > 1.5) return;
+	}
+	$deadline = microtime(true) + 60;
+	foreach (awtrip_warmup_routes() as $r) {
+		if (microtime(true) > $deadline) break;
+		$a = awtrip_warmup_place($r[0], $r[1]);
+		$b = awtrip_warmup_place($r[2], $r[3]);
+		if (!$a || !$b) continue;
+		awtrip_get_leg($a, $b); /* fills the OSRM route cache */
+	}
+}
+
+function awtrip_warmup_place($name, $region) {
+	$found = awtrip_geocode($name, $region); /* cached + throttled */
+	if (empty($found)) return null;
+	foreach ($found as $p) {
+		if (isset($p['kind']) && $p['kind'] === 'town') return awtrip_norm_place($p);
+	}
+	return awtrip_norm_place($found[0]);
 }
