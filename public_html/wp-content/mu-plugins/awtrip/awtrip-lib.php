@@ -395,46 +395,81 @@ function awtrip_order_stops($start, $stops) {
 	return $best;
 }
 
-/** Split ordered stops into days so each day's estimated driving stays under the limit. */
-function awtrip_split_into_days($start, $ordered_stops, $days, $max_drive_hours) {
-	$max_drive_s = $max_drive_hours * 3600;
-	$groups = array();
-	$current = array();
-	$current_s = 0.0;
-	$prev = $start;
-	foreach ($ordered_stops as $stop) {
-		$leg_s = (awtrip_haversine_m($prev, $stop) * AWTRIP_FALLBACK_FACTOR) / ((AWTRIP_FALLBACK_SPEED_KMH * 1000) / 3600);
-		$would_exceed = ($current_s + $leg_s) > $max_drive_s;
-		$can_open_new_day = count($groups) < $days - 1;
-		if (count($current) > 0 && $would_exceed && $can_open_new_day) {
-			$groups[] = $current;
-			$current = array();
-			$current_s = 0.0;
-		}
-		$current[] = $stop;
-		$current_s += $leg_s;
-		$prev = $stop;
-	}
-	if (count($current) > 0) $groups[] = $current;
-	return $groups;
-}
-
 /** Minimum number of days so every day's drive stays inside the visitor's
-    daily limit: pack the stops in order and open a new day the moment the next
-    leg would break the limit. Never fewer than one. Pure and testable, so the
+    daily limit: pack the stops in order, open a new day the moment the next leg
+    would break the limit, and split a single over-long leg (a first or only leg
+    included) across whole days. Never fewer than one. Pure and testable, so the
     caller can add extra days (and warn) instead of quietly overdriving day one. */
 function awtrip_min_days_for_drive($start, $ordered_stops, $max_drive_hours) {
 	$max_drive_s = max(1.0, (float) $max_drive_hours * 3600);
 	$stops = array_values((array) $ordered_stops);
-	$days = 0; $cur_s = 0.0; $prev = $start;
+	$days = 1; $cur_s = 0.0; $prev = $start;
 	foreach ($stops as $s) {
 		$leg_s = awtrip_estimate_leg($prev, $s)['duration_s'];
-		if ($days > 0 && ($cur_s + $leg_s) > $max_drive_s) { $days++; $cur_s = 0.0; }
-		if ($days === 0) $days = 1;
+		/* Open a new day the moment the next leg would break the limit. */
+		if ($cur_s > 0.0 && ($cur_s + $leg_s) > $max_drive_s) { $days++; $cur_s = 0.0; }
 		$cur_s += $leg_s;
+		/* A single leg longer than a day (a first or only leg included) is split
+		   across whole days too, so day one is never left over the limit. */
+		while ($cur_s > $max_drive_s) { $days++; $cur_s -= $max_drive_s; }
 		$prev = $s;
 	}
 	return max(1, $days);
+}
+
+/** Split ordered stops into $days days by drive time, so each day is roughly
+    equal and no day is over the visitor's daily limit. A day boundary that
+    falls inside a leg becomes a synthetic overnight waypoint on that leg (a
+    single leg longer than several days is cut into even pieces this way). Pure
+    and testable; the caller passes at least awtrip_min_days_for_drive() days so
+    the even budget never exceeds the limit. */
+function awtrip_split_days_by_drive($start, $ordered_stops, $days, $max_drive_hours) {
+	$stops = array_values((array) $ordered_stops);
+	$days  = max(1, (int) $days);
+	if (count($stops) === 0) return array();
+
+	$nodes = array_merge(array($start), $stops);
+	$n = count($nodes);
+	$leg = array(); $cum = array(0.0);
+	for ($i = 1; $i < $n; $i++) {
+		$leg[$i] = (float) awtrip_estimate_leg($nodes[$i - 1], $nodes[$i])['duration_s'];
+		$cum[$i] = $cum[$i - 1] + $leg[$i];
+	}
+	$total = $cum[$n - 1];
+	if ($total <= 0.0 || $days <= 1) return array($stops);
+
+	/* Even budget per day, never above the daily limit: a day boundary falling
+	   inside a leg is cut out as a fresh overnight waypoint on that leg. */
+	$limit_s = max(1.0, (float) $max_drive_hours * 3600);
+	$budget  = min($total / $days, $limit_s);
+
+	$groups = array(); $current = array(); $used = 0.0;
+	for ($i = 1; $i < $n; $i++) {
+		$from = $nodes[$i - 1];
+		$to   = $nodes[$i];
+		$len  = $leg[$i];
+		$guard = 0;
+		while ($guard++ < 200) {
+			$room = $budget - $used;
+			if ($len <= $room + 1.0) {                 /* the leg fits */
+				$current[] = $to; $used += $len; break;
+			}
+			if ($room > 1.0) {                         /* room for part of it: cut */
+				$wp = awtrip_waypoint_at_fraction($from, $to, $room / $len);
+				$current[] = $wp;
+				$groups[] = $current; $current = array();
+				$from = $wp; $len -= $room; $used = 0.0;
+				continue;
+			}
+			if (count($current) > 0) {                 /* no room: close the day */
+				$groups[] = $current; $current = array(); $used = 0.0;
+				continue;
+			}
+			$current[] = $to; $used += $len; break;    /* nothing to cut: keep it */
+		}
+	}
+	if (count($current) > 0) $groups[] = $current;
+	return $groups;
 }
 
 /** Pick places for a day: pace count, first-interest filter, detour cap. */
@@ -941,19 +976,32 @@ function awtrip_segment_picks($candidates, $route_len_m, $count, $per_segment = 
 /* Full corridor pick: filter to the corridor, score, spread. Pure.
    Places near the day's start or finish get a small nod, so an overnight town
    still gets a nice stop to look at. Anything within $start_skip_m of the day's
-   start is dropped (unless the whole leg is short), so a day does not begin with
-   stops back in the town you just left. */
-function awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $min_gap_m = 4000, $start_skip_m = 0) {
+   start (and, on the last day, within $end_skip_m of the trip end) is dropped
+   unless the whole leg is short, so a day does not begin with stops back in the
+   town you just left or end just short of the destination. The skip is measured
+   both along the route and as a straight line, so a curving route cannot slip a
+   near-start place through. */
+function awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $min_gap_m = 4000, $start_skip_m = 0, $end_skip_m = 0) {
 	list($min_count, $max_count) = awtrip_pace_counts($pace);
 	$total_m = awtrip_line_length_m($line);
 	$end_zone_m = 20000;
-	$skip = ($total_m > 0 && $start_skip_m > 0 && $total_m > 2 * $start_skip_m) ? $start_skip_m : 0;
+	$start_pt = (is_array($line) && count($line) > 0) ? $line[0] : null;
+	$end_pt   = (is_array($line) && count($line) > 0) ? $line[count($line) - 1] : null;
+	$skip     = ($total_m > 0 && $start_skip_m > 0 && $total_m > 2 * $start_skip_m) ? $start_skip_m : 0;
+	$end_skip = ($total_m > 0 && $end_skip_m > 0 && $total_m > 2 * $end_skip_m) ? $end_skip_m : 0;
 	$cands = array();
 	foreach ((array) $places as $pl) {
 		if (!is_array($pl) || !isset($pl['latitude'], $pl['longitude'])) continue;
 		$proj = awtrip_project_on_line($pl, $line);
 		if (!is_finite($proj['dist_m']) || $proj['dist_m'] > $corridor_m) continue;
-		if ($skip > 0 && is_finite($proj['pos_m']) && $proj['pos_m'] < $skip) continue;
+		if ($skip > 0) {
+			if (is_finite($proj['pos_m']) && $proj['pos_m'] < $skip) continue;
+			if ($start_pt && awtrip_straight_line_m($pl, $start_pt) < $skip) continue;
+		}
+		if ($end_skip > 0) {
+			if (is_finite($proj['pos_m']) && $proj['pos_m'] > $total_m - $end_skip) continue;
+			if ($end_pt && awtrip_straight_line_m($pl, $end_pt) < $end_skip) continue;
+		}
 		$pl['pos_m'] = $proj['pos_m'];
 		$pl['dist_m'] = $proj['dist_m'];
 		$pl['detour_s'] = awtrip_offset_detour_s($proj['dist_m']);
@@ -968,14 +1016,16 @@ function awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $
 
 /* Corridor picks that never come back empty because of the start-skip: if the
    day has no stops once the near-start ones are dropped, relax the skip
-   (40 km, then 20 km, then none) before giving up. Pure. */
-function awtrip_corridor_picks_graceful($places, $line, $interests, $pace, $corridor_m, $min_gap_m = 4000, $start_skip_m = AWTRIP_START_SKIP_M) {
+   (40 km, then 20 km, then none) before giving up. The end skip relaxes in step.
+   Pure. */
+function awtrip_corridor_picks_graceful($places, $line, $interests, $pace, $corridor_m, $min_gap_m = 4000, $start_skip_m = AWTRIP_START_SKIP_M, $end_skip_m = 0) {
 	/* Strictest skip first (40 km), then relax (20 km, then none): only widen
 	   the net when the strict pass leaves the day with no stops at all. */
 	$levels = array_unique(array((int) $start_skip_m, 20000, 0));
 	rsort($levels);
 	foreach ($levels as $skip) {
-		$picks = awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $min_gap_m, $skip);
+		$end = ($end_skip_m > 0) ? min((int) $end_skip_m, (int) $skip) : 0;
+		$picks = awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $min_gap_m, $skip, $end);
 		if (count($picks) > 0) return $picks;
 	}
 	return array();
@@ -1005,10 +1055,26 @@ function awtrip_midpoint_waypoint($a, $b) {
 	);
 }
 
+/* An overnight waypoint a fraction of the way from $a to $b, so a leg longer
+   than the daily limit can be cut into even pieces. Pure. */
+function awtrip_waypoint_at_fraction($a, $b, $f) {
+	$f = max(0.0, min(1.0, (float) $f));
+	return array(
+		'name'      => '',
+		'kind'      => 'overnight',
+		'latitude'  => round((float) $a['latitude']  + $f * ((float) $b['latitude']  - (float) $a['latitude']), 6),
+		'longitude' => round((float) $a['longitude'] + $f * ((float) $b['longitude'] - (float) $a['longitude']), 6),
+	);
+}
+
 function awtrip_fill_days($start, $groups, $days, $max_drive_hours) {
 	$max_drive_s = $max_drive_hours * 3600;
 	$groups = array_values($groups);
 	$guard = 0;
+	/* Split the longest drive to reach the requested day count, but never split
+	   a day that is already inside the limit just to match the count (a short
+	   drive must not be padded out). The caller raises $days when the daily limit
+	   needs more room, so the limit can add days without this loop overrunning. */
 	while (count($groups) < $days && $guard < 40) {
 		$guard++;
 		$starts = array();

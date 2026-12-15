@@ -429,6 +429,86 @@ check( 'budget: a fresh step does not force an estimate', false === awtrip_use_e
 check( 'budget: an expired step forces an estimate', true === awtrip_use_estimate(false, $budget_now - 13.0) );
 check( 'budget: a partial plan forces an estimate', true === awtrip_use_estimate(true, $budget_now) );
 
+echo "\n9) daily driving limit and the strict 40 km start/end skip (2026-12-15)\n";
+
+/* 9a. Brisbane to Cairns at three days and a five-hour limit: the limit wins,
+   so the trip needs five or more days and every day is inside the limit. */
+$bne = array('name' => 'Brisbane', 'latitude' => -27.4698, 'longitude' => 153.0251);
+$cns = array('name' => 'Cairns',   'latitude' => -16.9186, 'longitude' => 145.7781);
+$bne_cns = array();
+foreach ( array(220, 470, 700, 900, 1080) as $km ) {
+	$p = $along( $bne, $cns, $km );
+	$bne_cns[] = array('name' => 'Stop ' . $km, 'latitude' => $p['latitude'], 'longitude' => $p['longitude']);
+}
+$need_days = awtrip_min_days_for_drive( $bne, $bne_cns, 5 );
+check( 'limit: Brisbane to Cairns at 5 hours a day needs five or more days', $need_days >= 5, 'got ' . $need_days );
+$limit_groups = awtrip_split_days_by_drive( $bne, $bne_cns, max(3, $need_days), 5 );
+check( 'limit: the split gives five or more days', count($limit_groups) >= 5, 'got ' . count($limit_groups) );
+
+$day_hours = function ($start, $groups) {
+	$out = array(); $prev = $start;
+	foreach ( $groups as $g ) {
+		$s = 0.0;
+		foreach ( $g as $st ) { $s += awtrip_estimate_leg($prev, $st)['duration_s']; $prev = $st; }
+		$out[] = $s;
+	}
+	return $out;
+};
+$over_days = 0;
+foreach ( $day_hours( $bne, $limit_groups ) as $s ) { if ( $s > 5 * 3600 + 60 ) $over_days++; }
+check( 'limit: no day of the split is over the five-hour limit', 0 === $over_days, 'got ' . $over_days . ' over-limit days' );
+
+/* 9b. A single long leg with no stop to cut at is still split into even days
+   (the reported Brisbane to Cairns shape: one over-long first leg). */
+$one_leg = awtrip_split_days_by_drive( $bne, array($cns), 6, 5 );
+$one_over = 0;
+foreach ( $day_hours( $bne, $one_leg ) as $s ) { if ( $s > 5 * 3600 + 60 ) $one_over++; }
+check( 'limit: one long leg is cut into six even days', 6 === count($one_leg), 'got ' . count($one_leg) );
+check( 'limit: none of those even days is over the limit', 0 === $one_over, 'got ' . $one_over . ' over' );
+
+/* 9c. Strict 40 km start/end skip: a stop 39 km from the start and one 39 km
+   from the trip end are dropped; one clear of both is kept. */
+$skip_line = array(
+	array('latitude' => -30.0, 'longitude' => 150.0),
+	array('latitude' => -33.0, 'longitude' => 150.0),
+);
+$skip_places = array(
+	array('name' => 'Too near start',      'latitude' => -30.35, 'longitude' => 150.0, 'type_slug' => 'lookout'), /* ~39 km */
+	array('name' => 'Comfortably clear',   'latitude' => -30.60, 'longitude' => 150.0, 'type_slug' => 'lookout'), /* ~67 km */
+	array('name' => 'Too near the finish','latitude' => -32.65, 'longitude' => 150.0, 'type_slug' => 'lookout'), /* ~39 km */
+);
+$skip_picks = awtrip_corridor_picks( $skip_places, $skip_line, array(), 'normal', 15000, 4000, AWTRIP_START_SKIP_M, AWTRIP_START_SKIP_M );
+$skip_names = array_map( function ($p) { return $p['name']; }, $skip_picks );
+check( 'skip: a stop 39 km from the start is dropped', ! in_array('Too near start', $skip_names, true), 'got ' . implode(',', $skip_names) );
+check( 'skip: a stop 39 km from the trip end is dropped', ! in_array('Too near the finish', $skip_names, true), 'got ' . implode(',', $skip_names) );
+check( 'skip: a stop clear of both ends is kept', in_array('Comfortably clear', $skip_names, true), 'got ' . implode(',', $skip_names) );
+
+/* 9d. Both plan builders raise the day count from the limit, split evenly by
+   drive time, and warn on any day that is still over. */
+check( 'source: the live builder raises the days from the drive limit', false !== strpos($http_src, 'awtrip_min_days_for_drive($start, $ordered, $max_hours)') );
+check( 'source: the fallback raises the days from the drive limit', false !== strpos($http_src, 'awtrip_min_days_for_drive($start, $ordered, $max_hours)') );
+check( 'source: days are re-split evenly by drive time', 2 <= substr_count($http_src, 'awtrip_split_days_by_drive($start, $ordered, $target_days, $max_hours)'), 'both builders must use the drive-time split' );
+check( 'source: a day still over the limit is warned about', false !== strpos($http_src, 'over your ') && false !== strpos($http_src, '-hour daily limit') );
+check( 'source: a longer trip says so plainly', false !== strpos($http_src, 'so we made this a ') );
+
+/* 9e. Fallback with estimated legs: the estimate-only plan still respects the
+   limit and says the trip was made longer. */
+if ( ! function_exists('add_action') ) { function add_action() {} }
+require_once $ROOT . '/public_html/wp-content/mu-plugins/awtrip/awtrip-http.php';
+$fallback = awtrip_plain_plan(array(
+	'start' => $bne, 'stops' => array($cns), 'days' => 3, 'max_drive_hours' => 5,
+	'pace' => 'normal', 'interests' => array(), 'auto_order' => true,
+));
+check( 'fallback: the estimate-only plan needs five or more days', count($fallback['days']) >= 5, 'got ' . count($fallback['days']) );
+$fb_over = 0; $fb_estimate = true;
+foreach ( $fallback['days'] as $d ) {
+	if ( $d['total_duration_s'] > 5 * 3600 + 60 ) $fb_over++;
+	foreach ( $d['legs'] as $l ) { if ( 'estimate' !== $l['source'] ) $fb_estimate = false; }
+}
+check( 'fallback: no estimated day is over the limit', 0 === $fb_over, 'got ' . $fb_over . ' over' );
+check( 'fallback: every leg is an estimate', $fb_estimate, 'a non-estimate leg appeared' );
+check( 'fallback: it says the trip was made longer for the limit', false !== strpos(implode(' ', $fallback['warnings']), 'daily driving limit'), 'no limit warning' );
+
 echo "\n" . str_repeat( '-', 60 ) . "\n";
 echo "PASS $pass  FAIL $fail\n";
 if ( $fail ) {

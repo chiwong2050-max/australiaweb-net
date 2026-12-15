@@ -668,15 +668,12 @@ function awtrip_build_plan($input) {
 	$ordered = $auto ? awtrip_order_stops($start, $stops) : array_values($stops);
 
 	/* Days: at least what the visitor asked for, and enough to keep every day
-	   inside the driving limit. Splitting days evenly by drive time then adding
-	   the extra days here means a long day is never quietly handed back. */
+	   inside the driving limit. Splitting the whole route evenly by drive time
+	   (cutting a long leg into even overnight pieces) then means no day is
+	   quietly handed back over the limit. */
 	$days_for_drive = awtrip_min_days_for_drive($start, $ordered, $max_hours);
 	$target_days = max($days, $days_for_drive);
-	$groups  = awtrip_split_into_days($start, $ordered, $target_days, $max_hours);
-
-	/* Asked for more days than the stops give: split the longest drives at a
-	   sensible overnight point on the route so the plan matches the request. */
-	$groups = awtrip_fill_days($start, $groups, $target_days, $max_hours);
+	$groups  = awtrip_split_days_by_drive($start, $ordered, $target_days, $max_hours);
 
 	/* Where each day begins, so an overnight point can be snapped to a real town
 	   on the drive it sits on. */
@@ -714,7 +711,7 @@ function awtrip_build_plan($input) {
 	/* More days were needed than asked for: say so plainly instead of silently
 	   handing back an over-long day. */
 	if ($target_days > $days) {
-		$warnings[] = 'Your ' . $max_hours . '-hour daily driving limit needs about ' . $target_days . ' day' . ($target_days > 1 ? 's' : '') . ' for this trip, so we spread it over ' . count($groups) . ' day' . (count($groups) > 1 ? 's' : '') . ' instead of ' . $days . '.';
+		$warnings[] = 'Your ' . $max_hours . '-hour daily driving limit needs about ' . count($groups) . ' day' . (count($groups) > 1 ? 's' : '') . ' for this trip, so we made this a ' . count($groups) . '-day trip — no day is over ' . $max_hours . ' h of driving.';
 	}
 
 	$days_out = array();
@@ -750,6 +747,13 @@ function awtrip_build_plan($input) {
 			}
 		}
 
+		/* A day still over the limit after the split (for example when a single
+		   leg is longer than a day and cannot be cut any further): warn on the
+		   day rather than quietly overdriving it. */
+		if ($max_hours > 0 && $day_duration > ($max_hours * 3600) + 60) {
+			$warnings[] = 'Day ' . ($d + 1) . ' still has about ' . awtrip_format_duration($day_duration) . ' of driving — over your ' . $max_hours . '-hour daily limit. Consider adding a day.';
+		}
+
 		$n = count($day_stops);
 
 		/* 1. Local first: the site's own places along the day's route. A ranked
@@ -760,7 +764,11 @@ function awtrip_build_plan($input) {
 		$picks = array();
 		if (count($line) >= 2) {
 			$candidates = awtrip_corridor_candidates($line, $corridor_m, 400);
-			$picks = awtrip_corridor_picks_graceful($candidates, $line, $interests, $pace, $corridor_m, 4000, AWTRIP_START_SKIP_M);
+			/* Keep stops clear of the day's start, and of the trip end on the last
+			   day, so a day never opens back in the town it just left or closes
+			   just short of the destination. */
+			$last_day = ($d === count($groups) - 1);
+			$picks = awtrip_corridor_picks_graceful($candidates, $line, $interests, $pace, $corridor_m, 4000, AWTRIP_START_SKIP_M, $last_day ? AWTRIP_START_SKIP_M : 0);
 		}
 
 		$attractions = array();
@@ -858,7 +866,18 @@ function awtrip_plan_item($p) {
 function awtrip_plain_plan($input) {
 	$start = $input['start'];
 	$ordered = !empty($input['auto_order']) ? awtrip_order_stops($start, $input['stops']) : array_values($input['stops']);
-	$groups = awtrip_split_into_days($start, $ordered, (int) $input['days'], (int) $input['max_drive_hours']);
+	$days = (int) $input['days'];
+	$max_hours = (int) $input['max_drive_hours'];
+	$warnings = array();
+
+	/* Same daily-limit guard as the live path, on straight-line estimates: enough
+	   days that no day is over the visitor's limit, then even days by drive time. */
+	$target_days = max($days, awtrip_min_days_for_drive($start, $ordered, $max_hours));
+	$groups = awtrip_split_days_by_drive($start, $ordered, $target_days, $max_hours);
+	if ($target_days > $days) {
+		$warnings[] = 'Your ' . $max_hours . '-hour daily driving limit needs about ' . count($groups) . ' day' . (count($groups) > 1 ? 's' : '') . ' for this trip, so we made this a ' . count($groups) . '-day trip — no day is over ' . $max_hours . ' h of driving.';
+	}
+
 	$days_out = array();
 	$prev = $start;
 	foreach ($groups as $d => $day_stops) {
@@ -876,6 +895,9 @@ function awtrip_plain_plan($input) {
 			);
 			$dist += $leg['distance_m']; $dur += $leg['duration_s'];
 		}
+		if ($max_hours > 0 && $dur > ($max_hours * 3600) + 60) {
+			$warnings[] = 'Day ' . ($d + 1) . ' still has about ' . awtrip_format_duration($dur) . ' of driving — over your ' . $max_hours . '-hour daily limit. Consider adding a day.';
+		}
 		$days_out[] = array(
 			'day' => $d + 1, 'title' => 'Day ' . ($d + 1), 'pace' => $input['pace'],
 			'stops' => array_values($day_stops), 'legs' => $legs,
@@ -886,13 +908,14 @@ function awtrip_plain_plan($input) {
 	}
 	$td = 0; $tt = 0;
 	foreach ($days_out as $d) { $td += $d['total_distance_m']; $tt += $d['total_duration_s']; }
+	$warnings[] = 'We kept this plan simple while our free map service is busy. The route is shown, and stop suggestions will be back shortly.';
 	return array(
 		'summary' => array(
 			'total_distance_m' => $td, 'total_duration_s' => $tt, 'days' => count($days_out),
-			'max_drive_hours' => (int) $input['max_drive_hours'], 'pace' => $input['pace'], 'interests' => $input['interests'],
+			'max_drive_hours' => $max_hours, 'pace' => $input['pace'], 'interests' => $input['interests'],
 		),
 		'days' => $days_out,
-		'warnings' => array('We kept this plan simple while our free map service is busy. The route is shown, and stop suggestions will be back shortly.'),
+		'warnings' => array_values(array_unique($warnings)),
 	);
 }
 
@@ -952,14 +975,24 @@ function awtrip_rebalance_days($plan) {
 		$start = array('name' => $l0['fromName'], 'latitude' => $l0['fromLat'], 'longitude' => $l0['fromLng']);
 	} else { $start = $all[0]; }
 
-	$groups = awtrip_split_into_days($start, $all, (int) $plan['summary']['days'], (int) $plan['summary']['max_drive_hours']);
+	$target_days = max((int) $plan['summary']['days'], awtrip_min_days_for_drive($start, $all, (int) $plan['summary']['max_drive_hours']));
+	$groups = awtrip_split_days_by_drive($start, $all, $target_days, (int) $plan['summary']['max_drive_hours']);
 	$before = wp_json_encode(array_map(function ($d) { return array_map(function ($s) { return $s['name']; }, $d['stops']); }, $plan['days']));
 	$after  = wp_json_encode(array_map(function ($g) { return array_map(function ($s) { return $s['name']; }, $g); }, $groups));
 	if ($before === $after) return null;
 
+	/* The limit can need more days than the plan started with: extend the day
+	   list rather than dropping the extra days. */
+	while (count($plan['days']) < count($groups)) {
+		$n = count($plan['days']) + 1;
+		$plan['days'][] = array('day' => $n, 'title' => 'Day ' . $n, 'pace' => isset($plan['summary']['pace']) ? $plan['summary']['pace'] : 'normal',
+			'stops' => array(), 'legs' => array(), 'attractions' => array(), 'meals' => array(), 'fuel' => array(),
+			'total_distance_m' => 0, 'total_duration_s' => 0);
+	}
 	foreach ($plan['days'] as $i => $d) {
 		$plan['days'][$i]['stops'] = isset($groups[$i]) ? array_values($groups[$i]) : array();
 	}
+	$plan['summary']['days'] = count($groups);
 	return $plan;
 }
 
