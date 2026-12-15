@@ -32,6 +32,14 @@ $files = array(
 	'public_html/wp-content/plugins/listing-claim/listing-claim.php',
 	'tools/seo-title-audit.php',
 	'public_html/wp-content/mu-plugins/zz-aw-seo-doctor-20261211.php',
+	// Trip planner port (2026-12-15).
+	'public_html/wp-content/mu-plugins/zz-aw-trip-planner.php',
+	'public_html/wp-content/mu-plugins/awtrip/awtrip-lib.php',
+	'public_html/wp-content/mu-plugins/awtrip/awtrip-http.php',
+	'public_html/wp-content/mu-plugins/awtrip/awtrip-rest.php',
+	'public_html/wp-content/mu-plugins/awtrip/awtrip-pages.php',
+	'public_html/wp-content/mu-plugins/awtrip/awtrip.js',
+	'public_html/wp-content/mu-plugins/awtrip/awtrip.css',
 );
 
 echo "\n1) php -l\n";
@@ -118,6 +126,28 @@ check( 'seo: safety net emits a description tag only when missing', false !== st
 check( 'seo: does not touch robots/noindex', false === strpos( $sd, 'frontend/robots' ) && false === strpos( $sd, "'wp_robots'" ) && false === strpos( $sd, 'X-Robots-Tag' ), 'this file must not change robots rules' );
 check( 'seo: does not add ads', false === strpos( $sd, 'adsbygoogle' ), 'this file must not add ad code' );
 check( 'seo: does not add redirects', false === strpos( $sd, 'wp_redirect' ) && false === strpos( $sd, 'wp_safe_redirect' ), 'this file must not change redirects' );
+
+echo "\n5) trip planner port (2026-12-15)\n";
+$tp_entry = src( $ROOT, 'public_html/wp-content/mu-plugins/zz-aw-trip-planner.php' );
+check( 'trip: entry points at awtrip/ folder', 4 === substr_count( $tp_entry, "require_once __DIR__ . '/awtrip/awtrip-" ), 'expected 4 requires' );
+
+$tp_pages = src( $ROOT, 'public_html/wp-content/mu-plugins/awtrip/awtrip-pages.php' );
+check( 'trip: planner + plan are noindex', false !== strpos( $tp_pages, "'noindex' => true" ) && false !== strpos( $tp_pages, 'X-Robots-Tag: noindex, follow' ), 'form/plan noindex missing' );
+check( 'trip: robots.txt keeps crawlers out of /trip/', false !== strpos( $tp_pages, 'Disallow: /trip/' ), 'robots disallow missing' );
+check( 'trip: sitemap + llms.txt are served', false !== strpos( $tp_pages, '/aw-trip-planner.xml' ) && false !== strpos( $tp_pages, 'llms.txt' ), 'sitemap/llms.txt missing' );
+check( 'trip: Leaflet json+css enqueued only on planner/plan', 1 === preg_match( '/\$v === \'planner\' \|\| \$v === \'plan\'/', $tp_pages ), 'script is not limited to the planner pages' );
+check( 'trip: FAQ carries FAQPage schema', false !== strpos( $tp_pages, "'@type' => 'FAQPage'" ), 'FAQPage JSON-LD missing' );
+check( 'trip: feedback form marks itself for the site antispam', false !== strpos( $tp_pages, 'data-awts-fetch' ), 'form not wired to lazy Turnstile' );
+
+$tp_js = src( $ROOT, 'public_html/wp-content/mu-plugins/awtrip/awtrip.js' );
+check( 'trip: map does not move on accidental touch', false !== strpos( $tp_js, 'scrollWheelZoom: false' ), 'scrollWheelZoom guard missing' );
+check( 'trip: Turnstile api is NOT loaded on page load', false === strpos( $tp_js, 'turnstile/v0/api.js' ) && false === strpos( $tp_js, 'challenges.cloudflare.com' ), 'the planner must not load Turnstile itself' );
+
+$tp_all = $tp_entry . src( $ROOT, 'public_html/wp-content/mu-plugins/awtrip/awtrip-lib.php' ) . src( $ROOT, 'public_html/wp-content/mu-plugins/awtrip/awtrip-http.php' ) . src( $ROOT, 'public_html/wp-content/mu-plugins/awtrip/awtrip-rest.php' ) . $tp_pages;
+foreach ( array( 'better-auth', 'ANYTHING_', 'NEXT_PUBLIC_CREATE_', '@neondatabase', 'object-storage', 'adsbygoogle', 'api_key', 'SECRET_KEY', 'password' ) as $ban ) {
+	check( "trip: left out Anything-only name '$ban'", false === stripos( $tp_all, $ban ), 'the old build name came along' );
+}
+check( 'trip: no secrets or keys in the alotted files', 0 === preg_match( '/(sk_live|sk_test|Bearer\s+[A-Za-z0-9])/', $tp_all ), 'a key-like string appeared' );
 
 echo "\n" . str_repeat( '-', 60 ) . "\n";
 echo "PASS $pass  FAIL $fail\n";

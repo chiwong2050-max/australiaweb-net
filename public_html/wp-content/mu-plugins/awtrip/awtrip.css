@@ -1,0 +1,157 @@
+/* AW Trip Planner — small, light stylesheet. Loaded ONLY on /trip-planner/
+   and /trip/<code>/ (and the [awtrip_planner] shortcode). Everything is
+   scoped under .awtrip so it can never change the rest of the site.
+   Colours follow the site: green #1B5E20, blue #0288D1.
+   Delete this file (with the awtrip/ folder) to undo. */
+.awtrip{--awg:#1B5E20;--awb:#0288D1;--awline:#dfe3e6;--awmuted:#5c6b73;--awbg:#f7f9f8;
+	max-width:880px;margin:0 auto;padding:0 14px 40px;color:#20272b;font-size:1rem;line-height:1.5;box-sizing:border-box}
+.awtrip *{box-sizing:border-box}
+.awtrip h1{font-size:1.6em;margin:.4em 0 .3em;line-height:1.25}
+.awtrip h2{font-size:1.2em;margin:1.2em 0 .4em}
+.awtrip h3{font-size:1.05em;margin:1em 0 .35em}
+.awtrip p{margin:.5em 0}
+.awtrip a{color:var(--awb)}
+
+/* nav tabs */
+.awtrip-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:.6em 0 1.2em}
+.awtrip-tabs a{padding:7px 12px;border:1px solid var(--awline);border-radius:999px;text-decoration:none;color:#20272b;background:#fff;font-size:.92em}
+.awtrip-tabs a:hover{border-color:var(--awb);background:#f2f9fd}
+
+.awtrip-head{margin-bottom:.4em}
+.awtrip-head p{color:var(--awmuted)}
+
+/* fields */
+.awtrip-field{margin:0 0 1.1em}
+.awtrip-lbl{display:block;font-weight:700;margin-bottom:.25em}
+.awtrip-hint{color:var(--awmuted);font-size:.88em;margin:.15em 0 .5em}
+.awtrip-grid{display:flex;flex-wrap:wrap;gap:16px}
+.awtrip-grid>.awtrip-field{flex:1 1 180px}
+.awtrip select,.awtrip input[type=text],.awtrip input[type=email],.awtrip textarea{
+	width:100%;padding:10px 12px;border:1px solid var(--awline);border-radius:8px;font:inherit;background:#fff;color:inherit}
+.awtrip select{max-width:180px;min-height:44px}
+.awtrip textarea{resize:vertical}
+.awtrip input[type=text]:focus,.awtrip input[type=email]:focus,.awtrip select:focus,.awtrip textarea:focus{
+	outline:2px solid var(--awb);outline-offset:1px;border-color:var(--awb)}
+
+.awtrip fieldset.awtrip-field{border:0;padding:0;margin:0 0 1.1em}
+.awtrip .awtrip-pace label,.awtrip .awtrip-interests label{display:inline-flex;align-items:center;gap:6px;margin:0 14px 8px 0}
+.awtrip-check{display:flex;align-items:center;gap:8px;margin:.3em 0 1.1em}
+
+/* picker */
+.awtrip-picker{position:relative}
+.awtrip-pick-row{display:flex;gap:8px}
+.awtrip-pick-input{flex:1 1 auto}
+.awtrip-pick-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);background:#fff;border:1px solid var(--awline);
+	border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:280px;overflow:auto;padding:4px}
+.awtrip-pick-item{display:block;width:100%;text-align:left;background:none;border:0;padding:9px 10px;border-radius:8px;
+	cursor:pointer;font:inherit;line-height:1.35;color:inherit}
+.awtrip-pick-item:hover,.awtrip-pick-item:focus{background:var(--awbg)}
+.awtrip-pick-item span{color:var(--awmuted);font-size:.9em}
+.awtrip-pick-item i{color:#94a3ab;font-size:.85em;font-style:normal}
+.awtrip-pick-status{color:var(--awmuted);font-size:.9em;margin:.3em 0 0;min-height:1.1em}
+
+.awtrip-link{background:none;border:0;color:var(--awb);text-decoration:underline;cursor:pointer;padding:0;font:inherit}
+
+/* stops list */
+.awtrip-stops{list-style:none;margin:.2em 0 .6em;padding:0}
+.awtrip-stop{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--awline);
+	border-radius:8px;padding:8px 10px;margin-bottom:6px;background:#fff}
+.awtrip-stop-x{border:0;background:none;font-size:1.1em;line-height:1;cursor:pointer;color:#b23b3b;padding:4px 6px;border-radius:6px}
+.awtrip-stop-x:hover{background:#fdecec}
+
+/* buttons — ONE main button per screen */
+.awtrip-btn{display:inline-block;background:var(--awg);color:#fff;border:0;border-radius:9px;padding:12px 22px;
+	font:inherit;font-weight:700;cursor:pointer;text-decoration:none}
+.awtrip-btn:hover{background:#174d1a}
+.awtrip-btn:disabled{opacity:.6;cursor:default}
+.awtrip-btn-light{display:inline-block;background:#fff;color:#20272b;border:1px solid var(--awline);border-radius:9px;
+	padding:9px 16px;font:inherit;cursor:pointer;text-decoration:none}
+.awtrip-btn-light:hover{border-color:var(--awb);background:#f2f9fd}
+.awtrip-btn-icon{background:#fff;border:1px solid var(--awline);border-radius:8px;padding:0 14px;min-height:44px;
+	font:inherit;cursor:pointer;white-space:nowrap}
+.awtrip-btn-icon:hover{border-color:var(--awb);background:#f2f9fd}
+.awtrip-submit{margin:1.2em 0 .3em}
+.awtrip-form-status{font-weight:700;color:var(--awmuted);margin:.6em 0 0}
+
+/* about mini + prose + FAQ */
+.awtrip-faq-mini{background:var(--awbg);border:1px solid var(--awline);border-radius:10px;padding:14px 16px;margin:1.4em 0}
+.awtrip-prose{max-width:70ch}
+.awtrip-q{border:1px solid var(--awline);border-radius:8px;padding:6px 12px;margin:.5em 0;background:#fff}
+.awtrip-q summary{cursor:pointer;font-weight:700;padding:6px 0}
+.awtrip-q[open] summary{border-bottom:1px solid var(--awline);margin-bottom:6px}
+
+/* plan head + actions */
+.awtrip-plan-head{margin-bottom:.6em}
+.awtrip-summary{display:flex;flex-wrap:wrap;gap:8px 16px;color:var(--awmuted);margin:.2em 0 .7em}
+.awtrip-actions{display:flex;flex-wrap:wrap;gap:8px;margin:.4em 0 .8em}
+.awtrip-warnings{background:#fff8e6;border:1px solid #f0d9a0;border-radius:8px;padding:8px 12px 8px 28px;margin:.5em 0;font-size:.92em}
+.awtrip-save-status{color:var(--awmuted);font-size:.9em;min-height:1.1em}
+
+/* day tabs */
+.awtrip-daybar{display:flex;flex-wrap:wrap;gap:8px;margin:1em 0 .8em}
+.awtrip-daytab{background:#fff;border:1px solid var(--awline);border-radius:999px;padding:8px 14px;font:inherit;cursor:pointer}
+.awtrip-daytab.on{background:var(--awg);border-color:var(--awg);color:#fff;font-weight:700}
+
+/* map */
+.awtrip-map{width:100%;height:340px;border:1px solid var(--awline);border-radius:12px;background:#e8ecee}
+.awtrip-map-note{color:var(--awmuted);font-size:.85em;margin:.4em 0 1em}
+.awtrip-map .leaflet-container{font:inherit}
+
+/* day sections */
+.awtrip-day{background:#fff;border:1px solid var(--awline);border-radius:12px;padding:14px 16px;margin:1em 0}
+.awtrip-day-meta{color:var(--awmuted);font-size:.9em;margin:.1em 0 .8em}
+.awtrip-legs{list-style:none;margin:0;padding:0}
+.awtrip-legs li{position:relative;padding:0 0 12px 22px;border-left:2px solid var(--awb);margin-left:6px}
+.awtrip-legs li:last-child{border-left-color:transparent;padding-bottom:0}
+.awtrip-dot{position:absolute;left:-7px;top:4px;width:12px;height:12px;border-radius:50%;background:var(--awb);border:2px solid #fff}
+.awtrip-leg-to{font-weight:700;display:block}
+.awtrip-est{display:inline-block;background:#fff3cd;color:#7a5a00;border-radius:5px;padding:0 6px;font-size:.78em;margin-left:6px;vertical-align:middle}
+.awtrip-leg-from{display:block;color:var(--awmuted);font-size:.88em}
+.awtrip-attractions,.awtrip-meals{list-style:none;margin:.2em 0 .6em;padding:0}
+.awtrip-attractions li,.awtrip-meals li{padding:6px 0;border-bottom:1px dashed var(--awline)}
+.awtrip-att-name{font-weight:700;display:block}
+.awtrip-att-why{color:var(--awmuted);font-size:.88em}
+.awtrip-attractions .awtrip-link{margin-left:8px;font-size:.88em}
+
+/* edit controls */
+.awtrip-edit{margin-top:1em;border-top:1px dashed var(--awline);padding-top:.8em}
+.awtrip-edit-stops{list-style:none;margin:0;padding:0}
+.awtrip-edit-stops li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0;border-bottom:1px dashed var(--awline)}
+.awtrip-edit-stops li span{flex:1 1 140px;font-weight:600}
+.awtrip-edit-stops button{border:1px solid var(--awline);background:#fff;border-radius:7px;padding:5px 10px;font:inherit;cursor:pointer}
+.awtrip-edit-stops button:hover{border-color:var(--awb);background:#f2f9fd}
+.awtrip-edit-stops .awtrip-remove{color:#b23b3b}
+.awtrip-editbar{display:flex;flex-wrap:wrap;gap:8px;margin:1em 0}
+
+/* towns list + pager */
+.awtrip-count{color:var(--awmuted);margin:.4em 0 .8em}
+.awtrip-townlist{list-style:none;margin:0 0 1.2em;padding:0;columns:2;column-gap:24px}
+.awtrip-townlist li{margin:0 0 6px;break-inside:avoid}
+.awtrip-town-region,.awtrip-town-plain{color:var(--awmuted);font-size:.88em;margin-left:6px}
+.awtrip-pager{display:flex;flex-wrap:wrap;gap:6px;margin:1em 0}
+.awtrip-pager a{min-width:38px;text-align:center;padding:7px 10px;border:1px solid var(--awline);border-radius:8px;text-decoration:none;color:inherit}
+.awtrip-pager a.on{background:var(--awg);border-color:var(--awg);color:#fff;font-weight:700}
+.awtrip-empty{background:var(--awbg);border:1px solid var(--awline);border-radius:10px;padding:16px;color:var(--awmuted)}
+
+/* feedback form */
+.awtrip-feedback{margin:1.8em 0 0;border:1px solid var(--awline);border-radius:12px;padding:14px 16px;background:#fff}
+.awtrip-feedback h3{margin:.2em 0 .6em}
+.awtrip-fb-types{margin:0 0 .6em}
+.awtrip-fb-types label{margin-right:16px}
+.awtrip-fb-l{display:block;font-weight:600;margin:.6em 0}
+.awtrip-fb-l input,.awtrip-fb-l textarea{font-weight:400;margin-top:4px}
+.awtrip-hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.awtrip-fb-msg{font-weight:700;margin:.7em 0 0;min-height:1.1em}
+.awtrip-fb-msg.ok{color:var(--awg)}
+.awtrip-fb-msg.err{color:#b23b3b}
+
+@media (max-width:600px){
+	.awtrip-townlist{columns:1}
+	.awtrip-map{height:280px}
+	.awtrip h1{font-size:1.35em}
+}
+@media print{
+	.awtrip-tabs,.awtrip-actions,.awtrip-daybar,.awtrip-editbar,.awtrip-feedback,.awtrip-map,.awtrip-map-note,.awtrip-submit{display:none!important}
+	.awtrip-day{border:0;page-break-inside:avoid}
+	.awtrip-day[hidden]{display:block!important}
+}
