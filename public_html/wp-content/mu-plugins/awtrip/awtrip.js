@@ -208,7 +208,10 @@
 			h += '<p class="awtrip-day-meta">' + esc(fmtKm(d.total_distance_m)) + ' · ' + esc(fmtHrs(d.total_duration_s)) + ' driving · pace: ' + esc(d.pace) + '</p>';
 			h += '<ol class="awtrip-legs">';
 			(d.legs || []).forEach(function (leg) {
-				h += '<li><span class="awtrip-dot"></span><span class="awtrip-leg-to">' + esc(leg.toName) + '</span>' +
+				var to = leg.toUrl
+					? '<a class="awtrip-leg-to" href="' + esc(leg.toUrl) + '">' + esc(leg.toName) + '</a>'
+					: '<span class="awtrip-leg-to">' + esc(leg.toName) + '</span>';
+				h += '<li><span class="awtrip-dot"></span>' + to +
 					(leg.source === 'estimate' ? '<span class="awtrip-est">estimate</span>' : '') +
 					'<span class="awtrip-leg-from">from ' + esc(leg.fromName) + ' — ' + esc(fmtKm(leg.distance_m)) + ', ' + esc(fmtHrs(leg.duration_s)) + '</span></li>';
 			});

@@ -9,9 +9,10 @@ if (!defined('ABSPATH')) exit;
 function awtrip_rate($key, $max, $window) {
 	if (function_exists('catx_as_hit')) return catx_as_hit('awtrip_' . $key, $max, $window);
 	$t = 'awtrip_rl_' . md5($key . ($_SERVER['REMOTE_ADDR'] ?? '0'));
-	$n = (int) get_transient($t);
+	/* A cache blip must not break a request: read and write fall back softly. */
+	$n = (int) awtrip_tget($t);
 	if ($n >= $max) return false;
-	set_transient($t, $n + 1, $window);
+	awtrip_tset($t, $n + 1, $window);
 	return true;
 }
 
@@ -229,7 +230,13 @@ function awtrip_rest_plan($r) {
 	if (is_wp_error($input)) return $input;
 	if (!awtrip_rate('plan', 10, HOUR_IN_SECONDS)) return new WP_Error('rate', 'Too many plans in a short time. Please try again in a little while.', array('status' => 429));
 
-	$plan = awtrip_build_plan($input);
+	/* The builder degrades on its own, but wrap it anyway: a hiccup in the
+	   database or a free service must never turn a plan request into a 5xx. */
+	try {
+		$plan = awtrip_build_plan($input);
+	} catch (\Throwable $e) {
+		$plan = awtrip_plain_plan($input);
+	}
 	$saved = awtrip_save_trip($plan, $input);
 
 	return new WP_REST_Response(array(

@@ -227,6 +227,109 @@ $short = array('name' => 'Nearby', 'latitude' => -33.9, 'longitude' => 151.2);
 $not_filled = awtrip_fill_days($syd, array(array($short)), 3, 4);
 check( 'days: a short drive is not split just to reach the day count', 1 === count($not_filled), 'got ' . count($not_filled) );
 
+echo "\n7) stop spread, overnight towns and the plan budget (2026-12-15)\n";
+
+/* 7a. No stops within 40 km of a day's start, unless the whole leg is short. */
+$c_line = array(
+	array('latitude' => -30.0, 'longitude' => 150.0),
+	array('latitude' => -31.8, 'longitude' => 150.0),
+);
+$c_in = array(
+	array('name' => 'Start Cafe',  'latitude' => -30.20, 'longitude' => 150.00, 'type_slug' => 'attraction'),
+	array('name' => 'Mid Lookout', 'latitude' => -30.90, 'longitude' => 150.00, 'type_slug' => 'lookout'),
+	array('name' => 'Far Beach',   'latitude' => -31.60, 'longitude' => 150.00, 'type_slug' => 'beach'),
+);
+$c_picks = awtrip_corridor_picks($c_in, $c_line, array(), 'normal', 15000, 4000, AWTRIP_START_SKIP_M);
+$c_names = array_map(function ($p) { return $p['name']; }, $c_picks);
+check( 'corridor: nothing within 40 km of the start is kept', ! in_array('Start Cafe', $c_names, true), 'got ' . implode(',', $c_names) );
+check( 'corridor: later stops are still kept', in_array('Mid Lookout', $c_names, true) && in_array('Far Beach', $c_names, true), 'got ' . implode(',', $c_names) );
+
+$short_line = array(
+	array('latitude' => -30.0, 'longitude' => 150.0),
+	array('latitude' => -30.54, 'longitude' => 150.0),
+);
+$short_in = array( array('name' => 'Near start', 'latitude' => -30.09, 'longitude' => 150.0, 'type_slug' => 'lookout') );
+$short_picks = awtrip_corridor_picks($short_in, $short_line, array(), 'relaxed', 15000, 4000, AWTRIP_START_SKIP_M);
+$short_names = array_map(function ($p) { return $p['name']; }, $short_picks);
+check( 'corridor: a short leg keeps its near-start stop', in_array('Near start', $short_names, true), 'got ' . implode(',', $short_names) );
+
+/* 7b. Even spacing: stops are chosen across equal segments, not clustered. */
+$even_in = array(
+	array('name' => 'C1', 'pos_m' => 10000,  'dist_m' => 0, 'score' => 0, 'type_slug' => 'lookout'),
+	array('name' => 'C2', 'pos_m' => 15000,  'dist_m' => 0, 'score' => 0, 'type_slug' => 'lookout'),
+	array('name' => 'C3', 'pos_m' => 20000,  'dist_m' => 0, 'score' => 0, 'type_slug' => 'lookout'),
+	array('name' => 'C4', 'pos_m' => 30000,  'dist_m' => 0, 'score' => 0, 'type_slug' => 'lookout'),
+	array('name' => 'F1', 'pos_m' => 150000, 'dist_m' => 0, 'score' => 0, 'type_slug' => 'lookout'),
+	array('name' => 'F2', 'pos_m' => 190000, 'dist_m' => 0, 'score' => 0, 'type_slug' => 'lookout'),
+);
+$even = awtrip_segment_picks($even_in, 200000, 4, 2, 0);
+$even_names = array_map(function ($p) { return $p['name']; }, $even);
+$far_count = 0; foreach ($even as $p) { if ($p['pos_m'] >= 100000) $far_count++; }
+check( 'spacing: at most two picks sit in one half', count($even) - $far_count <= 2, 'got ' . implode(',', $even_names) );
+check( 'spacing: some picks reach the second half', $far_count >= 1, 'got ' . implode(',', $even_names) );
+
+/* 7c. Generic names are demoted, scenic types and richer places come first. */
+check( 'rank: "Street Art" is a generic name', true === awtrip_is_generic_name('Street Art') );
+check( 'rank: "City Skyline Views" is a generic name', true === awtrip_is_generic_name('City Skyline Views') );
+check( 'rank: an empty name is generic', true === awtrip_is_generic_name('') );
+check( 'rank: a real place name is not generic', false === awtrip_is_generic_name('Bondi Beach') );
+check( 'rank: a lookout is a scenic type', 2 === awtrip_scenic_tier('lookout') );
+check( 'rank: a museum is second tier', 1 === awtrip_scenic_tier('museum-gallery') );
+check( 'rank: an unknown type is not scenic', 0 === awtrip_scenic_tier('') );
+check( 'rank: richness counts desc, website and wikidata', 2 === awtrip_place_richness(array('desc' => 'x', 'website' => 'y', 'wikidata' => '')) );
+
+$generic_art = array('name' => 'Street Art', 'type_slug' => 'attraction', 'desc' => '', 'website' => 'w', 'wikidata' => 'q', 'score' => 9, 'dist_m' => 0, 'pos_m' => 0);
+$scenic_lk   = array('name' => 'Eagle Lookout', 'type_slug' => 'lookout', 'desc' => '', 'website' => '', 'wikidata' => '', 'score' => 0, 'dist_m' => 0, 'pos_m' => 1000);
+check( 'rank: a scenic lookout outranks "Street Art"', awtrip_pick_rank_cmp($scenic_lk, $generic_art) < 0, 'lookout should sort first' );
+$gr = awtrip_segment_picks(array($generic_art, $scenic_lk), 200000, 1, 2, 0);
+check( 'rank: the checker prefers the scenic stop over a higher-scoring generic one', 'Eagle Lookout' === $gr[0]['name'], 'got ' . $gr[0]['name'] );
+
+$bare_park = array('name' => 'Bare Park', 'type_slug' => 'national-park', 'desc' => '', 'website' => '', 'wikidata' => '', 'score' => 0, 'dist_m' => 0, 'pos_m' => 0);
+$rich_park = array('name' => 'Rich Park', 'type_slug' => 'national-park', 'desc' => 'A lovely park', 'website' => '', 'wikidata' => '', 'score' => 0, 'dist_m' => 0, 'pos_m' => 100);
+$rp = awtrip_segment_picks(array($bare_park, $rich_park), 200000, 1, 2, 0);
+check( 'rank: a described place is chosen over a bare one', 'Rich Park' === $rp[0]['name'], 'got ' . $rp[0]['name'] );
+
+/* 7d. Overnight snapping to a real town (Melbourne to Sydney fixture). */
+$town_fixture = array(
+	array('name' => 'Albury-Wodonga', 'slug' => 'albury-wodonga', 'latitude' => -36.08, 'longitude' => 146.92, 'count' => 120, 'url' => 'https://australiaweb.net/area/albury-wodonga/'),
+	array('name' => 'Wagga Wagga',    'slug' => 'wagga-wagga',    'latitude' => -35.12, 'longitude' => 147.37, 'count' => 90,  'url' => 'https://australiaweb.net/area/wagga-wagga/'),
+	array('name' => 'Goulburn',       'slug' => 'goulburn',       'latitude' => -34.75, 'longitude' => 149.72, 'count' => 70,  'url' => 'https://australiaweb.net/area/goulburn/'),
+	array('name' => 'Faraway Town',   'slug' => 'faraway',        'latitude' => -30.00, 'longitude' => 140.00, 'count' => 500, 'url' => ''),
+);
+$split_pt = array('latitude' => -36.05, 'longitude' => 146.95); /* roughly halfway, near Albury */
+$town = awtrip_snap_overnight_town($split_pt, $town_fixture, 25, 1);
+check( 'overnight: a split point snaps to a real town', is_array($town) && in_array($town['name'], array('Albury-Wodonga', 'Wagga Wagga', 'Goulburn'), true), 'got ' . json_encode($town) );
+check( 'overnight: the nearest real town wins', is_array($town) && 'Albury-Wodonga' === $town['name'], 'got ' . (is_array($town) ? $town['name'] : 'null') );
+check( 'overnight: the town keeps its area page link', is_array($town) && '' !== $town['url'], 'no url' );
+check( 'overnight: a point with no town within 25 km snaps to nothing', null === awtrip_snap_overnight_town(array('latitude' => -25.0, 'longitude' => 130.0), $town_fixture, 25, 1) );
+
+$two_towns = array(
+	array('name' => 'Small Town', 'latitude' => -36.05, 'longitude' => 146.95, 'count' => 3,  'url' => ''),
+	array('name' => 'Big Town',   'latitude' => -36.06, 'longitude' => 146.96, 'count' => 80, 'url' => ''),
+);
+$big = awtrip_snap_overnight_town($split_pt, $two_towns, 25, 1);
+check( 'overnight: a bigger town is preferred', is_array($big) && 'Big Town' === $big['name'], 'got ' . (is_array($big) ? $big['name'] : 'null') );
+check( 'overnight: a generic town name is ignored', null === awtrip_snap_overnight_town($split_pt, array(array('name' => 'Unnamed', 'latitude' => -36.05, 'longitude' => 146.95, 'count' => 50, 'url' => '')), 25, 1) );
+
+/* 7e. The plan request has a hard time budget and degrades, never 5xx. */
+check( 'budget: the plan budget is 12 seconds', 12.0 === AWTRIP_PLAN_BUDGET_S, 'got ' . AWTRIP_PLAN_BUDGET_S );
+check( 'budget: the start skip is 40 km', 40000 === AWTRIP_START_SKIP_M, 'got ' . AWTRIP_START_SKIP_M );
+$now = microtime(true);
+check( 'budget: a fresh request still has time', ! awtrip_plan_expired($now) );
+check( 'budget: time left counts down from the budget', awtrip_time_left($now) > 0 && awtrip_time_left($now) <= 12.0 );
+check( 'budget: a request past 12 s is expired', awtrip_plan_expired($now - 13.0) );
+check( 'budget: a custom budget is honoured (expired)', awtrip_plan_expired($now - 2.0, 1.0) );
+check( 'budget: a custom budget is honoured (still time)', ! awtrip_plan_expired($now - 2.0, 5.0) );
+
+$http_src = src($ROOT, 'public_html/wp-content/mu-plugins/awtrip/awtrip-http.php');
+$rest_src = src($ROOT, 'public_html/wp-content/mu-plugins/awtrip/awtrip-rest.php');
+check( 'source: silent cache wrappers are defined', false !== strpos($http_src, 'function awtrip_tget(') && false !== strpos($http_src, 'function awtrip_tset(') );
+check( 'source: the rate limiter uses the safe cache wrapper', false !== strpos($rest_src, 'awtrip_tset(') && false === strpos($rest_src, 'set_transient(') );
+check( 'source: the plan uses the 40 km start skip', false !== strpos($http_src, 'AWTRIP_START_SKIP_M') );
+check( 'source: the REST plan falls back instead of erroring', false !== strpos($rest_src, 'awtrip_plain_plan') && false !== strpos($rest_src, 'catch (') );
+check( 'source: overnight towns come from the aw_area taxonomy', false !== strpos($http_src, "'aw_area'") );
+check( 'source: an overnight stop reads "Overnight in"', false !== strpos($http_src, "'Overnight in '") );
+
 echo "\n" . str_repeat( '-', 60 ) . "\n";
 echo "PASS $pass  FAIL $fail\n";
 if ( $fail ) {

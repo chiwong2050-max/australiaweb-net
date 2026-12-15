@@ -109,14 +109,29 @@ add_action('init', function () {
 }, 6);
 
 /* ---------------------------------------------------------------------------
+   Object cache / Redis must never break a plan. Transients ride on the site's
+   object cache (Redis here), so every read and write goes through these, which
+   fall back softly if the cache blips.
+--------------------------------------------------------------------------- */
+function awtrip_tget($key) {
+	try { return get_transient($key); }
+	catch (\Throwable $e) { return false; }
+}
+
+function awtrip_tset($key, $value, $ttl) {
+	try { return set_transient($key, $value, $ttl); }
+	catch (\Throwable $e) { return false; }
+}
+
+/* ---------------------------------------------------------------------------
    Gentle throttle shared across requests: at most one call per interval.
 --------------------------------------------------------------------------- */
 function awtrip_throttle($key, $min_seconds) {
 	$now = microtime(true);
-	$last = (float) get_transient('awtrip_thr_' . $key);
+	$last = (float) awtrip_tget('awtrip_thr_' . $key);
 	$wait = $min_seconds - ($now - $last);
 	if ($wait > 0 && $wait < 5) { usleep((int) round($wait * 1000000)); $now = microtime(true); }
-	set_transient('awtrip_thr_' . $key, $now, 60);
+	awtrip_tset('awtrip_thr_' . $key, $now, 60);
 }
 
 /* ---------------------------------------------------------------------------
@@ -358,6 +373,9 @@ function awtrip_local_candidates($bounds, $limit = 400) {
 	$ids = array();
 	foreach ($rows as $r) $ids[] = (int) $r['post_id'];
 	$types = awtrip_place_types($ids);
+	/* Prime the postmeta cache in one query, then read desc/website/wikidata so
+	   the ranker can prefer places with real signal over bare name-only stubs. */
+	update_meta_cache('post', $ids);
 	$out = array();
 	foreach ($rows as $r) {
 		$id = (int) $r['post_id'];
@@ -369,6 +387,9 @@ function awtrip_local_candidates($bounds, $limit = 400) {
 			'latitude' => (float) $r['lat'], 'longitude' => (float) $r['lng'],
 			'type_slug' => $slug, 'kind' => awtrip_place_kind($slug),
 			'category' => awtrip_type_label($slug), 'reason' => awtrip_place_reason($slug),
+			'desc' => (string) get_post_meta($id, '_cxe_desc', true),
+			'website' => (string) get_post_meta($id, '_aw_website', true),
+			'wikidata' => (string) get_post_meta($id, '_aw_wikidata', true),
 		);
 	}
 	return $out;
@@ -389,11 +410,63 @@ function awtrip_place_link_by_id($id) {
 }
 
 /* ---------------------------------------------------------------------------
+   Overnight towns: the site's own aw_area taxonomy, with how many places each
+   town has. Used to name a day's overnight stop after a real place.
+--------------------------------------------------------------------------- */
+/** aw_area towns near a point: name, place-weighted centre, count and page. */
+function awtrip_towns_near($lat, $lng, $radius_m, $limit = 80) {
+	global $wpdb;
+	$df_lat = $radius_m / 110540.0;
+	$cos = cos(((float) $lat) * M_PI / 180);
+	if ($cos < 0.05) $cos = 0.05;
+	$df_lng = $radius_m / (111320.0 * $cos);
+	$rows = $wpdb->get_results($wpdb->prepare(
+		"SELECT t.term_id, t.name, t.slug, AVG(g.lat) AS lat, AVG(g.lng) AS lng, COUNT(DISTINCT p.ID) AS c
+		 FROM {$wpdb->terms} t
+		 INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_id = t.term_id AND tt.taxonomy='aw_area'
+		 INNER JOIN {$wpdb->term_relationships} tr ON tr.term_taxonomy_id = tt.term_taxonomy_id
+		 INNER JOIN {$wpdb->posts} p ON p.ID = tr.object_id AND p.post_type='aw_place' AND p.post_status='publish'
+		 INNER JOIN {$wpdb->prefix}aw_geo g ON g.post_id = p.ID
+		 WHERE g.lat BETWEEN %f AND %f AND g.lng BETWEEN %f AND %f
+		 GROUP BY t.term_id, t.name, t.slug ORDER BY c DESC LIMIT %d",
+		$lat - $df_lat, $lat + $df_lat, $lng - $df_lng, $lng + $df_lng, $limit
+	), ARRAY_A);
+	$out = array();
+	foreach ((array) $rows as $r) {
+		$tid = (int) $r['term_id'];
+		$url = get_term_link($tid, 'aw_area');
+		$out[] = array(
+			'term_id' => $tid, 'name' => (string) $r['name'], 'slug' => (string) $r['slug'],
+			'latitude' => (float) $r['lat'], 'longitude' => (float) $r['lng'],
+			'count' => (int) $r['c'], 'url' => is_wp_error($url) ? '' : (string) $url,
+		);
+	}
+	return $out;
+}
+
+/** Best real town to end a day in: snapped to the route near the split point. */
+function awtrip_overnight_town($split_point, $from = null, $to = null) {
+	$near = $split_point;
+	if (is_array($from) && is_array($to) && isset($from['latitude'], $from['longitude'], $to['latitude'], $to['longitude'])) {
+		$line = awtrip_day_route_line(array(awtrip_get_leg($from, $to)));
+		if (count($line) >= 2) {
+			$p = awtrip_project_on_line($split_point, $line);
+			if (is_finite($p['pos_m'])) {
+				$pt = awtrip_line_point_at($line, $p['pos_m']);
+				if ($pt) $near = $pt;
+			}
+		}
+	}
+	$towns = awtrip_towns_near((float) $near['latitude'], (float) $near['longitude'], 45000, 80);
+	return awtrip_snap_overnight_town($near, $towns, 25, 1);
+}
+
+/* ---------------------------------------------------------------------------
    Overpass: points of interest near a point (overpass.ts). Long cache, short
    failure cache, and it is only called as a fallback. Answers with a "busy"
    flag so the caller can say so kindly.
 --------------------------------------------------------------------------- */
-function awtrip_find_pois_near($lat, $lng, $radius_m) {
+function awtrip_find_pois_near($lat, $lng, $radius_m, $budget_s = 15.0) {
 	global $wpdb;
 	$t = $wpdb->prefix . 'awtrip_places_cache';
 	$df = $radius_m / 111000;
@@ -411,10 +484,10 @@ function awtrip_find_pois_near($lat, $lng, $radius_m) {
 
 	/* 2. A recent failure: do not hammer a busy server. */
 	$bkey = 'awtrip_op_busy_' . md5(round($lat, 2) . ',' . round($lng, 2));
-	if (get_transient($bkey)) return array('pois' => awtrip_pois_from_rows(awtrip_stale_pois($lat, $lng, $df), $lat, $lng), 'stale' => true, 'busy' => true);
+	if (awtrip_tget($bkey)) return array('pois' => awtrip_pois_from_rows(awtrip_stale_pois($lat, $lng, $df), $lat, $lng), 'stale' => true, 'busy' => true);
 
 	/* 3. Ask Overpass (with backoff). */
-	$pois = awtrip_overpass_fetch($lat, $lng, $radius_m);
+	$pois = awtrip_overpass_fetch($lat, $lng, $radius_m, $budget_s);
 	if ($pois !== null) {
 		foreach (array_slice($pois, 0, 40) as $p) {
 			awtrip_cache_place($p['name'], $p['kind'], $p['latitude'], $p['longitude'], null, null, $p['osm_id'], $p['tags']);
@@ -423,7 +496,7 @@ function awtrip_find_pois_near($lat, $lng, $radius_m) {
 	}
 
 	/* 4. Busy: remember briefly, then fall back to what we already have. */
-	set_transient($bkey, 1, 10 * MINUTE_IN_SECONDS);
+	awtrip_tset($bkey, 1, 10 * MINUTE_IN_SECONDS);
 	return array('pois' => awtrip_pois_from_rows(awtrip_stale_pois($lat, $lng, $df), $lat, $lng), 'stale' => true, 'busy' => true);
 }
 
@@ -451,8 +524,8 @@ function awtrip_pois_from_rows($rows, $lat, $lng) {
 	return $out;
 }
 
-function awtrip_overpass_fetch($lat, $lng, $radius_m) {
-	$elements = awtrip_overpass_query(awtrip_build_overpass_query($lat, $lng, $radius_m));
+function awtrip_overpass_fetch($lat, $lng, $radius_m, $budget_s = 15.0) {
+	$elements = awtrip_overpass_query(awtrip_build_overpass_query($lat, $lng, $radius_m), $budget_s);
 	if ($elements === null) return null;
 	$out = array();
 	foreach ($elements as $el) {
@@ -475,12 +548,12 @@ function awtrip_overpass_fetch($lat, $lng, $radius_m) {
 
 /** One Overpass request at a time, 1/second. Returns elements or null.
     Retries a couple of times with exponential backoff when the public server
-    says it is busy (429/502/503/504), honouring Retry-After, inside a ~15 s
+    says it is busy (429/502/503/504), honouring Retry-After, inside the given
     budget so a visitor is never left waiting. */
-function awtrip_overpass_query($query) {
+function awtrip_overpass_query($query, $budget_s = 15.0) {
 	$delays = awtrip_overpass_retry_delays();
 	$max_tries = count($delays) + 1;
-	$budget_s = 15.0;
+	$budget_s = max(2.0, (float) $budget_s);
 	$started = microtime(true);
 	$attempt = 0;
 	while ($attempt < $max_tries) {
@@ -533,6 +606,10 @@ function awtrip_build_plan($input) {
 	$max_hours = (int) $input['max_drive_hours'];
 	$auto  = !empty($input['auto_order']);
 
+	$started = microtime(true);
+	$partial = false;
+	$budget_note = 'We returned this plan quickly to keep the page fast — a few extra suggestions may be missing while our free map service catches its breath. Refresh in a moment for the full set.';
+
 	$warnings = array();
 	$ordered = $auto ? awtrip_order_stops($start, $stops) : array_values($stops);
 	$groups  = awtrip_split_into_days($start, $ordered, $days, $max_hours);
@@ -540,11 +617,31 @@ function awtrip_build_plan($input) {
 	/* Asked for more days than the stops give: split the longest drives at a
 	   sensible overnight point on the route so the plan matches the request. */
 	$groups = awtrip_fill_days($start, $groups, $days, $max_hours);
+
+	/* Where each day begins, so an overnight point can be snapped to a real town
+	   on the drive it sits on. */
+	$group_starts = array();
+	$gprev = $start;
+	foreach ($groups as $gi => $g) {
+		$group_starts[$gi] = $gprev;
+		if (count($g) > 0) $gprev = $g[count($g) - 1];
+	}
 	foreach ($groups as $gi => $g) {
 		foreach ($g as $si => $st) {
 			if (isset($st['kind']) && $st['kind'] === 'overnight' && trim((string) $st['name']) === '') {
-				$rg = awtrip_reverse_geocode($st['latitude'], $st['longitude']);
-				$groups[$gi][$si]['name'] = ($rg && !empty($rg['name'])) ? $rg['name'] : 'Overnight stop';
+				$from = isset($group_starts[$gi]) ? $group_starts[$gi] : $start;
+				$to = (isset($groups[$gi + 1]) && count($groups[$gi + 1]) > 0) ? $groups[$gi + 1][0] : null;
+				$town = awtrip_plan_expired($started) ? null : awtrip_overnight_town($st, $from, $to);
+				if ($town) {
+					$groups[$gi][$si]['name'] = 'Overnight in ' . $town['name'];
+					$groups[$gi][$si]['town_name'] = $town['name'];
+					$groups[$gi][$si]['town_url'] = $town['url'];
+					$groups[$gi][$si]['latitude'] = $town['latitude'];
+					$groups[$gi][$si]['longitude'] = $town['longitude'];
+				} else {
+					$rg = awtrip_reverse_geocode($st['latitude'], $st['longitude']);
+					$groups[$gi][$si]['name'] = ($rg && !empty($rg['name'])) ? 'Overnight in ' . $rg['name'] : 'Overnight stop';
+				}
 			}
 		}
 	}
@@ -560,11 +657,18 @@ function awtrip_build_plan($input) {
 		$legs = array();
 		$day_distance = 0.0; $day_duration = 0.0;
 		for ($i = 0; $i < count($chain) - 1; $i++) {
-			$leg = awtrip_get_leg($chain[$i], $chain[$i + 1]);
+			/* Out of time: keep going, but with straight-line estimates so a slow
+			   routing service can never hold the request open. */
+			$leg = ($partial || awtrip_plan_expired($started))
+				? awtrip_estimate_leg($chain[$i], $chain[$i + 1])
+				: awtrip_get_leg($chain[$i], $chain[$i + 1]);
+			if ($leg['source'] === 'estimate') $partial = true;
 			$legs[] = array(
 				'fromName' => $chain[$i]['name'], 'toName' => $chain[$i + 1]['name'],
 				'fromLat' => $chain[$i]['latitude'], 'fromLng' => $chain[$i]['longitude'],
 				'toLat' => $chain[$i + 1]['latitude'], 'toLng' => $chain[$i + 1]['longitude'],
+				'fromUrl' => isset($chain[$i]['town_url']) ? $chain[$i]['town_url'] : '',
+				'toUrl' => isset($chain[$i + 1]['town_url']) ? $chain[$i + 1]['town_url'] : '',
 				'distance_m' => $leg['distance_m'], 'duration_s' => $leg['duration_s'],
 				'geometry' => $leg['geometry'], 'source' => $leg['source'],
 			);
@@ -584,7 +688,7 @@ function awtrip_build_plan($input) {
 		$picks = array();
 		if (count($line) >= 2) {
 			$candidates = awtrip_local_candidates(awtrip_line_bounds($line, $corridor_m), 400);
-			$picks = awtrip_corridor_picks($candidates, $line, $interests, $pace, $corridor_m);
+			$picks = awtrip_corridor_picks($candidates, $line, $interests, $pace, $corridor_m, 4000, AWTRIP_START_SKIP_M);
 		}
 
 		$attractions = array();
@@ -605,30 +709,36 @@ function awtrip_build_plan($input) {
 		$mid_lat = $prev['latitude']; $mid_lng = $prev['longitude'];
 		if (count($line) >= 2) { $mp = $line[(int) floor(count($line) / 2)]; $mid_lat = $mp['latitude']; $mid_lng = $mp['longitude']; }
 
-		/* 2. Overpass only as a fallback: too few local picks, or food/fuel. */
+		/* 2. Overpass only as a fallback: too few local picks, or food/fuel.
+		   Skipped when the time budget is nearly gone, so the page stays fast. */
 		$meals = array(); $fuel = array();
 		$breaks = awtrip_needs_breaks($day_duration);
 		$busy = false;
-		if (awtrip_needs_places_fallback(count($picks), $breaks['meal'], $breaks['fuel'])) {
-			$found = awtrip_find_pois_near($mid_lat, $mid_lng, 12000);
-			$pois = $found['pois'];
-			$busy = !empty($found['busy']);
-			if (!$busy && count($picks) < 2) {
-				foreach (awtrip_pick_attractions($pois, $interests, $pace) as $p) {
-					$attractions[] = array('name' => $p['name'], 'kind' => $p['kind'],
-						'latitude' => $p['latitude'], 'longitude' => $p['longitude'],
-						'type_slug' => '', 'category' => '', 'url' => '', 'osm_id' => $p['osm_id'],
-						'reason' => awtrip_reason_for($p['tags']),
-						'detour_s' => isset($p['detour_s']) ? $p['detour_s'] : null);
+		if (awtrip_needs_places_fallback(count($picks), $breaks['meal'], $breaks['fuel']) && !$partial) {
+			$left_s = awtrip_time_left($started);
+			if ($left_s > 2) {
+				$found = awtrip_find_pois_near($mid_lat, $mid_lng, 12000, min(15.0, $left_s));
+				$pois = $found['pois'];
+				$busy = !empty($found['busy']);
+				if (!$busy && count($picks) < 2) {
+					foreach (awtrip_pick_attractions($pois, $interests, $pace) as $p) {
+						$attractions[] = array('name' => $p['name'], 'kind' => $p['kind'],
+							'latitude' => $p['latitude'], 'longitude' => $p['longitude'],
+							'type_slug' => '', 'category' => '', 'url' => '', 'osm_id' => $p['osm_id'],
+							'reason' => awtrip_reason_for($p['tags']),
+							'detour_s' => isset($p['detour_s']) ? $p['detour_s'] : null);
+					}
 				}
-			}
-			if ($breaks['meal']) {
-				$cafes = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'cafe'; })));
-				if (!empty($cafes)) $meals[] = awtrip_plan_item($cafes[0]);
-			}
-			if ($breaks['fuel']) {
-				$fuels = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'fuel'; })));
-				if (!empty($fuels)) $fuel[] = awtrip_plan_item($fuels[0]);
+				if ($breaks['meal']) {
+					$cafes = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'cafe'; })));
+					if (!empty($cafes)) $meals[] = awtrip_plan_item($cafes[0]);
+				}
+				if ($breaks['fuel']) {
+					$fuels = awtrip_rank_pois(array_values(array_filter($pois, function ($p) { return $p['kind'] === 'fuel'; })));
+					if (!empty($fuels)) $fuel[] = awtrip_plan_item($fuels[0]);
+				}
+			} else {
+				$partial = true;
 			}
 		}
 
@@ -652,6 +762,10 @@ function awtrip_build_plan($input) {
 	$total_distance = 0; $total_duration = 0;
 	foreach ($days_out as $d) { $total_distance += $d['total_distance_m']; $total_duration += $d['total_duration_s']; }
 
+	/* Ran out of the plan's time budget: hand back the route we have with a
+	   friendly note, never an error. */
+	if ($partial) $warnings[] = $budget_note;
+
 	return array(
 		'summary' => array(
 			'total_distance_m' => $total_distance, 'total_duration_s' => $total_duration,
@@ -666,6 +780,50 @@ function awtrip_plan_item($p) {
 	return array('name' => $p['name'], 'kind' => $p['kind'], 'latitude' => $p['latitude'],
 		'longitude' => $p['longitude'], 'osm_id' => $p['osm_id'], 'reason' => awtrip_reason_for($p['tags']));
 }
+
+/** Last-resort plan: the route itself with straight-line legs and no stop
+    picks, so a hiccup in the database or a free service never becomes a 5xx. */
+function awtrip_plain_plan($input) {
+	$start = $input['start'];
+	$ordered = !empty($input['auto_order']) ? awtrip_order_stops($start, $input['stops']) : array_values($input['stops']);
+	$groups = awtrip_split_into_days($start, $ordered, (int) $input['days'], (int) $input['max_drive_hours']);
+	$days_out = array();
+	$prev = $start;
+	foreach ($groups as $d => $day_stops) {
+		$chain = array_merge(array($prev), $day_stops);
+		$legs = array(); $dist = 0.0; $dur = 0.0;
+		for ($i = 0; $i < count($chain) - 1; $i++) {
+			$leg = awtrip_estimate_leg($chain[$i], $chain[$i + 1]);
+			$legs[] = array(
+				'fromName' => $chain[$i]['name'], 'toName' => $chain[$i + 1]['name'],
+				'fromLat' => $chain[$i]['latitude'], 'fromLng' => $chain[$i]['longitude'],
+				'toLat' => $chain[$i + 1]['latitude'], 'toLng' => $chain[$i + 1]['longitude'],
+				'fromUrl' => '', 'toUrl' => '',
+				'distance_m' => $leg['distance_m'], 'duration_s' => $leg['duration_s'],
+				'geometry' => $leg['geometry'], 'source' => $leg['source'],
+			);
+			$dist += $leg['distance_m']; $dur += $leg['duration_s'];
+		}
+		$days_out[] = array(
+			'day' => $d + 1, 'title' => 'Day ' . ($d + 1), 'pace' => $input['pace'],
+			'stops' => array_values($day_stops), 'legs' => $legs,
+			'attractions' => array(), 'meals' => array(), 'fuel' => array(),
+			'total_distance_m' => (int) round($dist), 'total_duration_s' => (int) round($dur),
+		);
+		if (count($day_stops) > 0) $prev = $day_stops[count($day_stops) - 1];
+	}
+	$td = 0; $tt = 0;
+	foreach ($days_out as $d) { $td += $d['total_distance_m']; $tt += $d['total_duration_s']; }
+	return array(
+		'summary' => array(
+			'total_distance_m' => $td, 'total_duration_s' => $tt, 'days' => count($days_out),
+			'max_drive_hours' => (int) $input['max_drive_hours'], 'pace' => $input['pace'], 'interests' => $input['interests'],
+		),
+		'days' => $days_out,
+		'warnings' => array('We kept this plan simple while our free map service is busy. The route is shown, and stop suggestions will be back shortly.'),
+	);
+}
+
 
 /** Recalculate legs + totals after an edit (planner.ts recalculatePlan). */
 function awtrip_recalculate_plan($plan) {
@@ -687,6 +845,8 @@ function awtrip_recalculate_plan($plan) {
 				'fromName' => $chain[$i]['name'], 'toName' => $chain[$i + 1]['name'],
 				'fromLat' => $chain[$i]['latitude'], 'fromLng' => $chain[$i]['longitude'],
 				'toLat' => $chain[$i + 1]['latitude'], 'toLng' => $chain[$i + 1]['longitude'],
+				'fromUrl' => isset($chain[$i]['town_url']) ? $chain[$i]['town_url'] : '',
+				'toUrl' => isset($chain[$i + 1]['town_url']) ? $chain[$i + 1]['town_url'] : '',
 				'distance_m' => $leg['distance_m'], 'duration_s' => $leg['duration_s'],
 				'geometry' => $leg['geometry'], 'source' => $leg['source'],
 			);

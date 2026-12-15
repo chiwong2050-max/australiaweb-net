@@ -373,7 +373,7 @@ function awtrip_v_plan() {
 					<?php foreach ($d['legs'] as $leg) : ?>
 						<li>
 							<span class="awtrip-dot" aria-hidden="true"></span>
-							<span class="awtrip-leg-to"><?php echo esc_html($leg['toName']); ?></span>
+							<span class="awtrip-leg-to"><?php if (!empty($leg['toUrl'])) : ?><a href="<?php echo esc_url($leg['toUrl']); ?>"><?php echo esc_html($leg['toName']); ?></a><?php else : ?><?php echo esc_html($leg['toName']); ?><?php endif; ?></span>
 							<?php if ($leg['source'] === 'estimate') : ?><span class="awtrip-est"><?php awui_e('estimate'); ?></span><?php endif; ?>
 							<span class="awtrip-leg-from"><?php echo esc_html(sprintf(awui('from %s'), $leg['fromName'])); ?> — <?php echo esc_html(awtrip_format_km($leg['distance_m'])); ?>, <?php echo esc_html(awtrip_format_duration($leg['duration_s'])); ?></span>
 						</li>

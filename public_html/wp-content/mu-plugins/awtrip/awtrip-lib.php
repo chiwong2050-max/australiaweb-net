@@ -205,6 +205,12 @@ const AWTRIP_EARTH_RADIUS_M = 6371000;
 const AWTRIP_FALLBACK_FACTOR = 1.3;   // road distance vs straight line
 const AWTRIP_FALLBACK_SPEED_KMH = 70;
 
+/* Stop picking: ignore candidates this close to a day's start, and give the
+   whole plan request a hard time budget so a slow free service can never hold
+   a visitor (or the site) hostage. */
+const AWTRIP_START_SKIP_M = 40000;
+const AWTRIP_PLAN_BUDGET_S = 12.0;
+
 function awtrip_straight_line_m($a, $b) {
 	$d_lat = (($b['latitude'] - $a['latitude']) * M_PI) / 180;
 	$d_lng = (($b['longitude'] - $a['longitude']) * M_PI) / 180;
@@ -513,6 +519,82 @@ function awtrip_place_reason($slug) {
 	return $label . ' near the route';
 }
 
+/* ---------------------------------------------------------------------------
+   Road-trip ranking: scenic places first, then attractions, museums and
+   historic sites; generic or unnamed items are demoted, and a place with a
+   description, website or wikidata gets a small nod.
+--------------------------------------------------------------------------- */
+
+/* aw_type term -> road-trip tier. 2 = scenic, 1 = culture, 0 = everything else. */
+function awtrip_scenic_tiers() {
+	return array(
+		'lookout'        => 2,
+		'waterfall'      => 2,
+		'national-park'  => 2,
+		'beach'          => 2,
+		'nature-reserve' => 2,
+		'mountain-peak'  => 2,
+		'attraction'     => 1,
+		'museum-gallery' => 1,
+		'historic-site'  => 1,
+	);
+}
+
+function awtrip_scenic_tier($slug) {
+	$m = awtrip_scenic_tiers();
+	return isset($m[$slug]) ? $m[$slug] : 0;
+}
+
+/* Names that say nothing about a place: "Street Art", "City Skyline Views", or
+   no name at all. */
+function awtrip_generic_names() {
+	return array(
+		'street art', 'city skyline', 'city skyline views', 'skyline', 'skyline views',
+		'unnamed', 'unknown', 'n/a', 'none', 'point of interest', 'points of interest',
+	);
+}
+
+function awtrip_is_generic_name($name) {
+	$n = strtolower(trim((string) $name));
+	if ($n === '') return true;
+	return in_array($n, awtrip_generic_names(), true);
+}
+
+/* A place carries real signal when it has a description, a website or wikidata. */
+function awtrip_place_richness($p) {
+	if (!is_array($p)) return 0;
+	$r = 0;
+	if (!empty($p['desc'])) $r++;
+	if (!empty($p['website'])) $r++;
+	if (!empty($p['wikidata'])) $r++;
+	return $r;
+}
+
+/* Shared ranking for stop candidates: demote generic or unnamed names, prefer
+   scenic types, then richer places, then the interest score, then closeness to
+   the route. Deterministic. */
+function awtrip_pick_rank_cmp($a, $b) {
+	$ga = awtrip_is_generic_name(isset($a['name']) ? $a['name'] : '') ? 1 : 0;
+	$gb = awtrip_is_generic_name(isset($b['name']) ? $b['name'] : '') ? 1 : 0;
+	if ($ga !== $gb) return $ga - $gb;
+	$ta = awtrip_scenic_tier(isset($a['type_slug']) ? $a['type_slug'] : '');
+	$tb = awtrip_scenic_tier(isset($b['type_slug']) ? $b['type_slug'] : '');
+	if ($ta !== $tb) return $tb - $ta;
+	$ra = awtrip_place_richness($a);
+	$rb = awtrip_place_richness($b);
+	if ($ra !== $rb) return $rb - $ra;
+	$sa = isset($a['score']) ? (int) $a['score'] : 0;
+	$sb = isset($b['score']) ? (int) $b['score'] : 0;
+	if ($sa !== $sb) return $sb - $sa;
+	$da = isset($a['dist_m']) ? $a['dist_m'] : INF;
+	$db = isset($b['dist_m']) ? $b['dist_m'] : INF;
+	if ($da !== $db) return $da < $db ? -1 : 1;
+	$pa = isset($a['pos_m']) ? $a['pos_m'] : 0;
+	$pb = isset($b['pos_m']) ? $b['pos_m'] : 0;
+	if ($pa !== $pb) return $pa < $pb ? -1 : 1;
+	return strcasecmp((string) $a['name'], (string) $b['name']);
+}
+
 /* Score a place against the visitor's interests: 2 for the first interest,
    1 for a later one, 0 for no match. Deterministic. */
 function awtrip_interest_score($type_slug, $interests) {
@@ -621,10 +703,84 @@ function awtrip_line_length_m($line) {
 	return $total;
 }
 
+/* The point on a polyline $pos_m from its start (clamped to the ends). */
+function awtrip_line_point_at($line, $pos_m) {
+	if (!is_array($line) || count($line) < 2) return null;
+	$want = max(0.0, (float) $pos_m);
+	$acc = 0.0;
+	for ($i = 0; $i < count($line) - 1; $i++) {
+		$a = $line[$i]; $b = $line[$i + 1];
+		$seg = awtrip_straight_line_m($a, $b);
+		if ($seg <= 0) continue;
+		if ($acc + $seg >= $want) {
+			$t = ($want - $acc) / $seg;
+			return array(
+				'latitude'  => (float) $a['latitude'] + $t * ((float) $b['latitude'] - (float) $a['latitude']),
+				'longitude' => (float) $a['longitude'] + $t * ((float) $b['longitude'] - (float) $a['longitude']),
+			);
+		}
+		$acc += $seg;
+	}
+	$last = $line[count($line) - 1];
+	return array('latitude' => (float) $last['latitude'], 'longitude' => (float) $last['longitude']);
+}
+
 /* Rough there-and-back detour for a place sitting $offset_m off the route. */
 function awtrip_offset_detour_s($offset_m) {
 	$speed = (AWTRIP_FALLBACK_SPEED_KMH * 1000) / 3600;
 	return (int) round((($offset_m * AWTRIP_FALLBACK_FACTOR * 2) / $speed) + 300);
+}
+
+/* ---------------------------------------------------------------------------
+   Time budget: a free planner has to answer quickly even when a free service
+   is slow. These let the builder stop early and hand back a partial plan.
+--------------------------------------------------------------------------- */
+function awtrip_time_left($started, $budget = AWTRIP_PLAN_BUDGET_S, $now = null) {
+	if ($now === null) $now = microtime(true);
+	return (float) $budget - ((float) $now - (float) $started);
+}
+
+function awtrip_plan_expired($started, $budget = AWTRIP_PLAN_BUDGET_S, $now = null) {
+	return awtrip_time_left($started, $budget, $now) <= 0;
+}
+
+/* ---------------------------------------------------------------------------
+   Overnight towns: snap a day's split point to a real town near the route.
+   The caller supplies the candidate towns (from the aw_area taxonomy); this
+   picks the best one. Pure and deterministic.
+--------------------------------------------------------------------------- */
+function awtrip_snap_overnight_town($point, $towns, $max_km = 25, $min_places = 1) {
+	if (!is_array($towns) || count($towns) === 0 || !isset($point['latitude'], $point['longitude'])) return null;
+	$max_m = $max_km * 1000;
+	$cands = array();
+	foreach ($towns as $t) {
+		if (!is_array($t) || !isset($t['latitude'], $t['longitude'])) continue;
+		$name = isset($t['name']) ? trim((string) $t['name']) : '';
+		if ($name === '' || awtrip_is_generic_name($name)) continue;
+		$d = awtrip_straight_line_m($point, array('latitude' => (float) $t['latitude'], 'longitude' => (float) $t['longitude']));
+		if (!is_finite($d) || $d > $max_m) continue;
+		$cands[] = array(
+			'name'      => $name,
+			'slug'      => isset($t['slug']) ? $t['slug'] : '',
+			'latitude'  => (float) $t['latitude'],
+			'longitude' => (float) $t['longitude'],
+			'count'     => isset($t['count']) ? (int) $t['count'] : 0,
+			'url'       => isset($t['url']) ? $t['url'] : '',
+			'dist_m'    => $d,
+		);
+	}
+	if (count($cands) === 0) return null;
+
+	$enough = array();
+	foreach ($cands as $c) { if ($c['count'] >= $min_places) $enough[] = $c; }
+	$pool = count($enough) ? $enough : $cands;
+
+	usort($pool, function ($a, $b) {
+		if ($a['count'] !== $b['count']) return $b['count'] - $a['count']; /* bigger towns first */
+		if ($a['dist_m'] !== $b['dist_m']) return $a['dist_m'] < $b['dist_m'] ? -1 : 1;
+		return strcasecmp($a['name'], $b['name']);
+	});
+	return $pool[0];
 }
 
 /* ---------------------------------------------------------------------------
@@ -636,19 +792,7 @@ function awtrip_offset_detour_s($offset_m) {
 function awtrip_spread_picks($candidates, $count, $min_gap_m = 4000) {
 	if (!is_array($candidates) || count($candidates) === 0 || $count <= 0) return array();
 	$cands = array_values($candidates);
-	$by_rank = function ($a, $b) {
-		$sa = isset($a['score']) ? (int) $a['score'] : 0;
-		$sb = isset($b['score']) ? (int) $b['score'] : 0;
-		if ($sa !== $sb) return $sb - $sa;
-		$da = isset($a['dist_m']) ? $a['dist_m'] : INF;
-		$db = isset($b['dist_m']) ? $b['dist_m'] : INF;
-		if ($da !== $db) return $da < $db ? -1 : 1;
-		$pa = isset($a['pos_m']) ? $a['pos_m'] : 0;
-		$pb = isset($b['pos_m']) ? $b['pos_m'] : 0;
-		if ($pa !== $pb) return $pa < $pb ? -1 : 1;
-		return strcasecmp((string) $a['name'], (string) $b['name']);
-	};
-	usort($cands, $by_rank);
+	usort($cands, 'awtrip_pick_rank_cmp');
 
 	$picked = array();
 	foreach ($cands as $c) {
@@ -677,18 +821,78 @@ function awtrip_spread_picks($candidates, $count, $min_gap_m = 4000) {
 	return $picked;
 }
 
+/* Divide the route into equal segments and keep at most $per_segment of the
+   best-ranked candidates in each, so the day's stops are spread along the drive
+   instead of clustering. Leftover slots are filled by rank, $min_gap_m apart.
+   Pure and deterministic. */
+function awtrip_segment_picks($candidates, $route_len_m, $count, $per_segment = 2, $min_gap_m = 0) {
+	if (!is_array($candidates) || count($candidates) === 0 || $count <= 0) return array();
+	$cands = array_values($candidates);
+	usort($cands, 'awtrip_pick_rank_cmp');
+	if ($per_segment < 1) $per_segment = 1;
+
+	$seg_count = max(1, (int) ceil($count / $per_segment));
+	$seg_len = ($route_len_m > 0) ? ($route_len_m / $seg_count) : 0.0;
+
+	$buckets = array();
+	foreach ($cands as $c) {
+		$pos = isset($c['pos_m']) ? (float) $c['pos_m'] : 0.0;
+		$seg = ($seg_len > 0) ? (int) floor($pos / $seg_len) : 0;
+		if ($seg < 0) $seg = 0;
+		if ($seg > $seg_count - 1) $seg = $seg_count - 1;
+		if (!isset($buckets[$seg])) $buckets[$seg] = array();
+		if (count($buckets[$seg]) < $per_segment) $buckets[$seg][] = $c;
+	}
+
+	$picked = array();
+	for ($s = 0; $s < $seg_count; $s++) {
+		if (!empty($buckets[$s])) foreach ($buckets[$s] as $c) $picked[] = $c;
+	}
+
+	/* Room left over: fill from the best remaining, keeping a gap if asked. */
+	if (count($picked) < $count) {
+		foreach ($cands as $c) {
+			if (count($picked) >= $count) break;
+			$dup = false;
+			foreach ($picked as $p) {
+				if ($p['name'] === $c['name']) { $dup = true; break; }
+				if ($min_gap_m > 0 && abs(((float) $p['pos_m']) - ((float) $c['pos_m'])) < $min_gap_m) { $dup = true; break; }
+			}
+			if (!$dup) $picked[] = $c;
+		}
+	}
+
+	/* A segment can hold two: if that overshoots the target, keep the best. */
+	if (count($picked) > $count) {
+		usort($picked, 'awtrip_pick_rank_cmp');
+		$picked = array_slice($picked, 0, $count);
+	}
+
+	usort($picked, function ($a, $b) {
+		$pa = isset($a['pos_m']) ? (float) $a['pos_m'] : 0.0;
+		$pb = isset($b['pos_m']) ? (float) $b['pos_m'] : 0.0;
+		if ($pa !== $pb) return $pa < $pb ? -1 : 1;
+		return strcasecmp((string) $a['name'], (string) $b['name']);
+	});
+	return $picked;
+}
+
 /* Full corridor pick: filter to the corridor, score, spread. Pure.
    Places near the day's start or finish get a small nod, so an overnight town
-   still gets a nice stop to look at. */
-function awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $min_gap_m = 4000) {
+   still gets a nice stop to look at. Anything within $start_skip_m of the day's
+   start is dropped (unless the whole leg is short), so a day does not begin with
+   stops back in the town you just left. */
+function awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $min_gap_m = 4000, $start_skip_m = 0) {
 	list($min_count, $max_count) = awtrip_pace_counts($pace);
 	$total_m = awtrip_line_length_m($line);
 	$end_zone_m = 20000;
+	$skip = ($total_m > 0 && $start_skip_m > 0 && $total_m > 2 * $start_skip_m) ? $start_skip_m : 0;
 	$cands = array();
 	foreach ((array) $places as $pl) {
 		if (!is_array($pl) || !isset($pl['latitude'], $pl['longitude'])) continue;
 		$proj = awtrip_project_on_line($pl, $line);
 		if (!is_finite($proj['dist_m']) || $proj['dist_m'] > $corridor_m) continue;
+		if ($skip > 0 && is_finite($proj['pos_m']) && $proj['pos_m'] < $skip) continue;
 		$pl['pos_m'] = $proj['pos_m'];
 		$pl['dist_m'] = $proj['dist_m'];
 		$pl['detour_s'] = awtrip_offset_detour_s($proj['dist_m']);
@@ -698,7 +902,7 @@ function awtrip_corridor_picks($places, $line, $interests, $pace, $corridor_m, $
 	}
 	if (count($cands) === 0) return array();
 	$target = min($max_count, max($min_count, count($cands)));
-	return awtrip_spread_picks($cands, $target, $min_gap_m);
+	return awtrip_segment_picks($cands, $total_m, $target, 2, $min_gap_m);
 }
 
 /* Whether Overpass has to be asked at all for a day. Pure. */
