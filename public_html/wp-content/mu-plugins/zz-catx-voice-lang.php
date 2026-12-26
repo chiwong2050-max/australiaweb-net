@@ -107,6 +107,8 @@ function catx_vl_css_str() { return <<<'CSS'
 #catx-vl-switch{position:fixed;left:10px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:99990;font:13px system-ui,sans-serif}
 #catx-vl-switch select{border-radius:999px;padding:5px 8px;border:1px solid #ccc;background:#fff;color:#111;max-width:130px}
 #catx-vl-hello{display:flex;align-items:center;gap:8px;justify-content:center;background:#ecfdf5;color:#065f46;font:600 16px/1.3 system-ui,sans-serif;padding:8px 12px;position:relative;z-index:99997}
+html.catx-vl-greet body::before{content:"";display:block;height:60px}
+html.catx-vl-greet #catx-vl-hello{position:fixed;left:0;right:0;top:0;height:60px;box-sizing:border-box;box-shadow:0 2px 10px rgba(0,0,0,.08)}
 #catx-vl-hello button{background:transparent;border:0;font-size:20px;cursor:pointer;color:inherit}
 #catx-vl-speak{position:fixed;right:12px;bottom:calc(140px + env(safe-area-inset-bottom));z-index:99989;width:44px;height:44px;border-radius:50%;border:0;background:#111827;color:#fff;font-size:20px;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}
 #catx-vl-speak.on{background:#ef4444}
@@ -117,7 +119,7 @@ function catx_vl_css_str() { return <<<'CSS'
 </style>
 CSS;
 }
-function catx_vl_css() { echo catx_vl_css_str(); }
+function catx_vl_css() { echo catx_vl_css_str(); echo '<script>(function(){try{if(/^\\/([a-z]{2}(-[a-z]+)?\\/)?$/i.test(location.pathname)&&!localStorage.getItem("catx_vl_greeted"))document.documentElement.classList.add("catx-vl-greet")}catch(e){}})();</script>'; }
 add_action('wp_head', 'catx_vl_css', 5);
 
 // Fallback for custom page shells that skip wp_head/wp_footer.

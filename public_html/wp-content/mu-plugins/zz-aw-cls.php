@@ -46,6 +46,7 @@ add_action('wp_head', function () {
       . '#catx-lang-btn{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:44px;min-width:44px;padding:0 12px;margin:0 6px;border:1.5px solid currentColor;border-radius:999px;font:600 14px/1 system-ui,sans-serif;white-space:nowrap;background:transparent}'
       . '#catx-lang-btn:focus-visible{outline:3px solid #2563eb;outline-offset:2px}'
       . '@media(max-width:768px){'
+      .   'nav#site-navigation{display:flow-root}' /* keep the late Google ad's top margin from collapsing through and moving the nav bar down */
       .   '.inside-header,.main-navigation,.main-navigation .inside-navigation{min-height:48px}'
       /* 2026-12-10 (state-page CLS): catx-lang-btn.js inserts #catx-lang-btn immediately BEFORE the
          .menu-toggle. The toggle was display:block, so it wrapped onto a second row: the green bar grew

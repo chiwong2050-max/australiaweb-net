@@ -178,12 +178,12 @@ var host=location.hostname.replace(/^www\./,'');
 var isHome=/^\/([a-z]{2}(-[a-z]+)?\/)?$/i.test(location.pathname);
 var uiL=(base(pageLang)!=='en')?base(pageLang):visitor;
 function greet(){
-  if(!isHome||ls('catx_vl_greeted'))return;
+  if(!isHome||ls('catx_vl_greeted')){D.documentElement.classList.remove('catx-vl-greet');return}
   var g=HELLO[uiL]||HELLO.en;
   var d=D.createElement('div');d.id='catx-vl-hello';d.setAttribute('role','status');d.dir=uiL==='ar'?'rtl':'ltr';d.lang=uiL;
   d.innerHTML='<span></span><button type="button" aria-label="Close">×</button>';d.firstChild.textContent=g+' 👋';
-  d.lastChild.addEventListener('click',function(){ls('catx_vl_greeted','1');d.remove()});
-  ls('catx_vl_greeted','1'); D.body.insertBefore(d,D.body.firstChild);
+  d.lastChild.addEventListener('click',function(){ls('catx_vl_greeted','1');d.remove();D.documentElement.classList.remove('catx-vl-greet')});
+  ls('catx_vl_greeted','1'); D.documentElement.classList.add('catx-vl-greet'); D.body.insertBefore(d,D.body.firstChild);
 }
 /* t856: pronunciation map for speechSynthesis only */
 function sayFix(s){
